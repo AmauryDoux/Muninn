@@ -1,8 +1,8 @@
-// Today: say plainly when this phone can't get reminders, and fix it in one tap where a tap can.
+// Today: quietly reconnect notifications when they broke, and say plainly what is left, with a one-tap fix where a tap can.
 import { useEffect, useState } from "react";
 import { api } from "./api";
 import { errText } from "./auth";
-import { bannerFor, devicePushState, enablePush, type PushState, type ServerIssue } from "./push";
+import { bannerFor, enablePush, healPush, userTurnedOff, type PushState, type ServerIssue } from "./push";
 
 const DISMISS_KEY = "muninn:push-banner-dismissed";
 const DISMISS_MS = 7 * 86400_000;
@@ -25,12 +25,13 @@ export function PushBanner({ vapid }: { vapid: string | null }) {
     if (dismissedRecently()) return;
     let live = true;
     Promise.all([
-      devicePushState(vapid).catch(() => ({ kind: "on" }) as PushState),
+      // Fixes what it can without asking first; the banner is only for what is left.
+      healPush(vapid).catch(() => ({ kind: "on" }) as PushState),
       api<{ push: { configured: boolean; keys_match: boolean | null } }>("/api/health").catch(() => null),
     ]).then(([state, h]) => {
       if (!live) return;
       const server: ServerIssue = vapid && h && !h.push.configured ? "no-private-key" : h?.push.keys_match === false ? "keys-mismatch" : null;
-      setBanner(bannerFor(state, server));
+      setBanner(bannerFor(state, server, userTurnedOff()));
     });
     return () => {
       live = false;

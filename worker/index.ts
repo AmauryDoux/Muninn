@@ -18,6 +18,7 @@ import {
   deleteDevice,
   putSettings,
   subscribePush,
+  trustedPushDevice,
   checkPush,
   testPush,
   transcribeAudio,
@@ -190,8 +191,9 @@ async function api(req: Request, env: Env): Promise<Response> {
 
   // Pushes can carry item titles, so adding a device that receives them needs a fresh Face ID or password check:
   // otherwise a stolen session could subscribe its own browser and read your reminders.
+  // A browser that already passed that check once (device cookie) may turn notifications back on without it.
   if (path === "/api/push/subscribe" && m === "POST") {
-    requireFresh(session);
+    if (!(await trustedPushDevice(repo, req))) requireFresh(session);
     return subscribePush(repo, req);
   }
   if (path === "/api/push/unsubscribe" && m === "POST") return unsubscribePush(repo, req);

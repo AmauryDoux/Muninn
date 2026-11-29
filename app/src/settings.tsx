@@ -6,17 +6,18 @@ import { ago, setTz } from "./fmt";
 import { Health } from "./health";
 import { Sessions } from "./sessions";
 import { Icon } from "./icons";
-import { devicePushState, enablePush, type PushState } from "./push";
+import { disablePush, enablePush, healPush, type PushState } from "./push";
 
+/** Under the switch: what is true now on this device. */
 const HERE_TEXT: Record<PushState["kind"], string> = {
-  on: "notifications are on.",
-  "needs-install": "add Muninn to the Home Screen first (Share, Add to Home Screen), then open it from there.",
-  unsupported: "this browser can't receive notifications.",
-  "server-off": "the server has no push key yet.",
-  blocked: "notifications are blocked. On iPhone: Settings, Notifications, Muninn.",
-  off: "notifications are off.",
-  lost: "no longer subscribed. Turn notifications on again.",
-  failing: "the last notification failed (see below).",
+  on: "Reminders, the morning brief, suggestions and calendar heads-ups come to this device.",
+  "needs-install": "On iPhone, add Muninn to the Home Screen first (Share, Add to Home Screen), then open it from there.",
+  unsupported: "This browser can't receive notifications.",
+  "server-off": "The server has no push key yet.",
+  blocked: "Blocked by the phone. On iPhone: Settings, Notifications, Muninn, Allow Notifications.",
+  off: "Off on this device.",
+  lost: "Disconnected. Turn the switch on to reconnect.",
+  failing: "The last notification failed (see below). Turn the switch off and on to reconnect.",
 };
 
 interface SettingsResp {
@@ -39,19 +40,28 @@ export function Settings({ onSignedOut }: { onSignedOut: () => void }) {
     setForm(Object.fromEntries(Object.entries(r.settings).map(([k, v]) => [k, v ?? ""])));
     setPasskeys((await api<{ passkeys: typeof passkeys }>("/api/auth/passkeys")).passkeys);
     setDevices((await api<{ devices: typeof devices }>("/api/devices")).devices);
-    setHere(await devicePushState(r.vapid_public_key).catch(() => null));
+    setHere(await healPush(r.vapid_public_key).catch(() => null));
   };
   useEffect(() => {
     load().catch((e) => setMsg(errText(e)));
   }, []);
 
-  async function turnOn() {
+  const [switching, setSwitching] = useState(false);
+  async function flipNotifications() {
     setMsg("");
+    setSwitching(true);
     try {
-      setMsg((await enablePush(s?.vapid_public_key ?? null)).message);
-      load();
+      if (here?.kind === "on" || here?.kind === "failing") {
+        await disablePush();
+        setMsg("Notifications are off on this device.");
+      } else {
+        setMsg((await enablePush(s?.vapid_public_key ?? null)).message);
+      }
+      await load();
     } catch (e) {
       setMsg(errText(e));
+    } finally {
+      setSwitching(false);
     }
   }
 
@@ -117,17 +127,18 @@ export function Settings({ onSignedOut }: { onSignedOut: () => void }) {
 
       <section className="card">
         <h3>Notifications</h3>
-        {here && <p className="small">This device: {HERE_TEXT[here.kind]}</p>}
-        <div className="row">
-          <button className="btn primary" onClick={turnOn}>
-            {here?.kind === "on" ? "Turn on again" : "Turn on notifications on this device"}
+        <Toggle
+          on={here?.kind === "on" || here?.kind === "failing"}
+          label="Notifications"
+          hint={here ? HERE_TEXT[here.kind] : "Checking…"}
+          onToggle={() => void (switching || flipNotifications())}
+        />
+        {devices.length > 0 && (
+          <button className="btn small" onClick={sendTest}>
+            Send a test
           </button>
-          {devices.length > 0 && (
-            <button className="btn" onClick={sendTest}>
-              Send a test
-            </button>
-          )}
-        </div>
+        )}
+        {devices.length > 1 && <p className="muted tiny">Devices getting notifications:</p>}
         <ul className="plain">
           {devices.map((d) => (
             <li key={d.id}>

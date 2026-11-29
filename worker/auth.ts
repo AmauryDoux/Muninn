@@ -29,7 +29,7 @@ export interface Session {
   reauthAt: Date;
 }
 
-function readCookie(req: Request, name: string): string | null {
+export function readCookie(req: Request, name: string): string | null {
   const header = req.headers.get("Cookie");
   if (!header) return null;
   for (const part of header.split(";")) {
