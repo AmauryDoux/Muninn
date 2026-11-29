@@ -226,6 +226,27 @@ describe("cron: proactive pushes", () => {
     expect(sent.map((p) => p.tag)).toEqual(expect.arrayContaining(["brief", "event-ev1"]));
     expect(JSON.stringify(sent)).not.toMatch(/Dentist/);
   });
+
+  it("hides titles from arrival nudges too", async () => {
+    const { createToken, shortcutArrive } = await import("../worker/routes/tokens");
+    const mk = await createToken(repo, new Request("https://m.test/api/tokens", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ scope: "nudge" }) }));
+    const nudge = ((await mk.json()) as { token: string }).token;
+    await env.DB.prepare("INSERT INTO items (id, kind, title_enc, status, place_hint, created_at, updated_at) VALUES ('01J0000000000000000000000P', 'task', ?, 'open', 'pharmacy', 'x', 'x')")
+      .bind(await repo.cipher.encrypt("Pick up prescription", "items:01J0000000000000000000000P:title"))
+      .run();
+    const arrive = () => shortcutArrive(env, new Request("https://m.test/api/shortcut/arrive", { method: "POST", headers: { Authorization: `Bearer ${nudge}`, "Content-Type": "text/plain" }, body: "pharmacy" }), repo.cipher);
+    await setSetting(env.DB, "push_titles", "0");
+    await arrive();
+    const hidden = sent.filter((p) => p.tag === "arrival");
+    expect(hidden).toHaveLength(1);
+    expect(hidden[0].body).toBe("1 thing to do here");
+    expect(JSON.stringify(sent)).not.toMatch(/prescription/);
+    // With titles allowed (and the 2-hour cooldown cleared), the title is shown.
+    await setSetting(env.DB, "push_titles", "1");
+    await env.DB.prepare("DELETE FROM events WHERE nudge_type = 'arrival'").run();
+    await arrive();
+    expect(sent.filter((p) => p.tag === "arrival")[1].body).toBe("Pick up prescription");
+  });
 });
 
 describe("push diagnostics", () => {

@@ -4,7 +4,7 @@
 import type { Env } from "../env";
 import { randomToken, sha256b64url, type Cipher } from "../lib/crypto";
 import { HttpError, json, readJson, str } from "../lib/http";
-import { getSettingsMap, reminderSettings } from "../lib/settings";
+import { getSetting, getSettingsMap, reminderSettings } from "../lib/settings";
 import { ulid } from "../lib/ulid";
 import { Repo } from "../repo";
 import { handleCapture } from "./capture";
@@ -164,8 +164,10 @@ export async function shortcutArrive(env: Env, req: Request, cipher: Cipher): Pr
     .first();
   if (recent) return json({ ok: true, count: here.length, say: `${here.length} for here (already sent).` });
 
+  // Same rule as every other push: titles only when the user allows them in notifications.
+  const showTitles = (await getSetting(env.DB, "push_titles")) !== "0";
   const titles: string[] = [];
-  for (const r of here.slice(0, 20)) {
+  for (const r of showTitles ? here.slice(0, 20) : []) {
     try {
       titles.push(await cipher.decrypt(r.title_enc, `items:${r.id}:title`));
     } catch {
@@ -176,7 +178,7 @@ export async function shortcutArrive(env: Env, req: Request, cipher: Cipher): Pr
   const repo = new Repo(env, cipher, rs.tz);
   const delivered = await pushAll(repo, {
     title: `At ${raw.trim().slice(0, 40)}`,
-    body: listTitles(titles),
+    body: titles.length ? listTitles(titles) : `${here.length} ${here.length === 1 ? "thing" : "things"} to do here`,
     url: here.length === 1 ? `/#/item/${here[0].id}` : "/?view=today",
     tag: "arrival",
   });

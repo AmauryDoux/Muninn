@@ -339,7 +339,9 @@ export async function getHealth(repo: Repo): Promise<Response> {
     db.prepare("SELECT COUNT(*) AS n FROM events WHERE type = 'push_failed' AND at >= ?").bind(week).first<{ n: number }>(),
     db.prepare("SELECT COUNT(*) AS n FROM events WHERE type = 'model_error' AND at >= ?").bind(week).first<{ n: number }>(),
     db.prepare("SELECT COUNT(*) AS n FROM push_subscriptions").first<{ n: number }>(),
-    db.prepare("SELECT COUNT(*) AS n FROM items i WHERE NOT EXISTS (SELECT 1 FROM capture_vectors v WHERE v.item_id = i.id)").first<{ n: number }>(),
+    // Same scope as the cron that fills them (worker/vectors.ts): items from a note. Items made from a form or by a
+    // trigger have no note to embed, so counting them showed a "waiting" number that never went down.
+    db.prepare("SELECT COUNT(*) AS n FROM items i JOIN captures c ON c.id = i.capture_id WHERE NOT EXISTS (SELECT 1 FROM capture_vectors v WHERE v.capture_id = i.capture_id)").first<{ n: number }>(),
     // Devices whose last attempt failed (a success resets fail_count).
     db.prepare("SELECT device_label, last_error FROM push_subscriptions WHERE fail_count > 0 ORDER BY last_error_at DESC LIMIT 1").first<{ device_label: string | null; last_error: string | null }>(),
     db.prepare("SELECT at, payload_json FROM events WHERE type = 'push_gone' AND at >= ? ORDER BY at DESC LIMIT 1").bind(week).first<{ at: string; payload_json: string | null }>(),

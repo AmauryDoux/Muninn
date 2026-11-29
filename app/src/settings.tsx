@@ -217,7 +217,7 @@ export function Settings({ onSignedOut }: { onSignedOut: () => void }) {
           {passkeys.map((p) => (
             <li key={p.id}>
               {p.label} <span className="muted small">added {ago(p.created_at)}{p.last_used_at ? `, used ${ago(p.last_used_at)}` : ""}</span>{" "}
-              <button className="btn ghost small danger" onClick={() => api(`/api/auth/passkeys/${encodeURIComponent(p.id)}`, { method: "DELETE" }).then(load).catch((e) => setMsg(errText(e)))}>
+              <button className="btn ghost small danger" onClick={() => confirm(`Remove the passkey "${p.label}"? You won't be able to sign in with it any more.`) && api(`/api/auth/passkeys/${encodeURIComponent(p.id)}`, { method: "DELETE" }).then(load).catch((e) => setMsg(errText(e)))}>
                 Remove
               </button>
             </li>

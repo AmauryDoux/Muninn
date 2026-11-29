@@ -324,7 +324,10 @@ export async function handleAuth(env: Env, req: Request, path: string, cipher: C
     const ok = await checkPassword(env, cipher, str(body.username, "username", 64), str(body.password, "password", 500));
     if (!ok) throw new HttpError(401, "bad_credentials");
     await clearAttempts(env, cipher, req);
-    return json({ ok: true }, 200, { "Set-Cookie": await createSession(env, req) });
+    const setCookie = await createSession(env, req);
+    // Passwords are the method that can be guessed or phished, so this sign-in must be announced like the others.
+    await notifySignIn(env, cipher, req, "password");
+    return json({ ok: true }, 200, { "Set-Cookie": setCookie });
   }
 
   if (path === "/api/auth/passkey/login/options" && req.method === "POST") {
@@ -472,6 +475,12 @@ export async function handleAuth(env: Env, req: Request, path: string, cipher: C
   if (path.startsWith("/api/auth/passkeys/") && req.method === "DELETE") {
     requireFresh(session);
     const id = decodeURIComponent(path.slice("/api/auth/passkeys/".length));
+    // With password sign-in off, the last passkey is the only way in: removing it would lock the owner out for good
+    // (only a manual database reset gets back in). Same rule as turning password sign-in off without a passkey.
+    if (await passwordLoginOff(db)) {
+      const others = await db.prepare("SELECT COUNT(*) AS n FROM passkeys WHERE id != ?").bind(id).first<{ n: number }>();
+      if (!others?.n) throw new HttpError(409, "last_passkey", "This is your only way to sign in. Turn password sign-in back on, or add another passkey, first.");
+    }
     await db.prepare("DELETE FROM passkeys WHERE id = ?").bind(id).run();
     return json({ ok: true });
   }

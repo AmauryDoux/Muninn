@@ -123,3 +123,53 @@ describe("sessions and passkey-only", () => {
     expect((await call("/api/auth/login", "203.0.113.8", { username: "me", password: "Correct-Horse-9" }))!.status).toBe(403);
   });
 });
+
+describe("self-lockout and sign-in notices", () => {
+  async function freshSession() {
+    const { createSession } = await import("../worker/auth");
+    const cookie = (await createSession(env, new Request("https://m.test/"))).split(";")[0];
+    await env.DB.prepare("UPDATE sessions SET reauth_at = ?").bind(new Date().toISOString()).run();
+    return cookie;
+  }
+  const del = (id: string, cookie: string) => {
+    const path = `/api/auth/passkeys/${id}`;
+    return handleAuth(env, new Request(`https://m.test${path}`, { method: "DELETE", headers: { Cookie: cookie } }), path, cipher).catch((e) =>
+      e instanceof HttpError ? new Response(JSON.stringify({ error: e.code }), { status: e.status }) : Promise.reject(e),
+    );
+  };
+  const addPasskey = (id: string) => env.DB.prepare("INSERT INTO passkeys (id, public_key, counter, label, created_at) VALUES (?, 'x', 0, 'iPhone', 'x')").bind(id).run();
+
+  it("refuses to remove the last passkey while password sign-in is off", async () => {
+    const cookie = await freshSession();
+    await addPasskey("pk1");
+    await setSetting(env.DB, "password_login", "0");
+    expect((await del("pk1", cookie))!.status).toBe(409);
+    expect((await env.DB.prepare("SELECT COUNT(*) AS n FROM passkeys").first<{ n: number }>())!.n).toBe(1);
+    // With a second passkey, one of them can go.
+    await addPasskey("pk2");
+    expect((await del("pk1", cookie))!.status).toBe(200);
+    expect((await del("pk2", cookie))!.status).toBe(409);
+  });
+
+  it("allows removing the last passkey while password sign-in is on", async () => {
+    const cookie = await freshSession();
+    await addPasskey("pk1");
+    expect((await del("pk1", cookie))!.status).toBe(200);
+  });
+
+  it("a password sign-in is announced on your other devices", async () => {
+    const misc = await import("../worker/routes/misc");
+    const spy = vi.spyOn(misc, "pushAll").mockResolvedValue(1);
+    const { passwordProblem } = await import("../worker/core/password");
+    const password = "Correct-Horse-Battery-9";
+    expect(passwordProblem("owner", password)).toBeNull();
+    await setSetting(env.DB, "username", "owner");
+    await setSetting(env.DB, "password_verifier", await cipher.mac(`password:v2:owner:${password}`));
+    const r = await call("/api/auth/login", "203.0.113.9", { username: "owner", password });
+    expect(r!.status).toBe(200);
+    expect(spy).toHaveBeenCalledTimes(1);
+    expect(spy.mock.calls[0][1]).toMatchObject({ title: "New sign-in", tag: "signin" });
+    expect(spy.mock.calls[0][1].body).toContain("password");
+    spy.mockRestore();
+  });
+});
