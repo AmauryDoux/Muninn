@@ -71,6 +71,15 @@ export function liveBindings(apiBindings) {
   return b;
 }
 
+/** Worker secrets Muninn needs that only Cloudflare holds. Missing ones are reported (names only), not fatal. */
+export const REQUIRED_SECRETS = ["DATA_KEY", "VAPID_PRIVATE_KEY", "ANTHROPIC_API_KEY"];
+
+/** Required secrets absent from the live Worker's bindings. Without VAPID_PRIVATE_KEY no notification is ever sent. */
+export function missingSecrets(apiBindings) {
+  const have = new Set(apiBindings.filter((x) => x.type === "secret_text" || x.type === "secret_key").map((x) => x.name));
+  return REQUIRED_SECRETS.filter((n) => !have.has(n));
+}
+
 // Variables whose change breaks something already in use, so a change has to be deliberate.
 const PINNED_VARS = new Set(["VAPID_PUBLIC_KEY", "VAPID_SUBJECT"]);
 
@@ -115,6 +124,9 @@ async function main() {
     const why = (body?.errors ?? []).map((e) => `${e.code} ${e.message}`).join("; ") || `HTTP ${res.status}`;
     console.error(`Could not read the live Worker's settings (${why}). Check the API token's permissions and the account id.`);
     process.exit(1);
+  }
+  for (const name of missingSecrets(body.result.bindings)) {
+    console.log(`::warning::Worker secret ${name} is not set in Cloudflare (Workers & Pages, ${cfg.name}, Settings, Variables and Secrets).` + (name === "VAPID_PRIVATE_KEY" ? " No notification can be sent without it." : ""));
   }
   const { stops, notes } = compareBindings(liveBindings(body.result.bindings), configBindings(cfg));
   for (const n of notes) console.log(`note: ${n}`);

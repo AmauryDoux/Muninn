@@ -6,6 +6,18 @@ import { ago, setTz } from "./fmt";
 import { Health } from "./health";
 import { Sessions } from "./sessions";
 import { Icon } from "./icons";
+import { devicePushState, enablePush, type PushState } from "./push";
+
+const HERE_TEXT: Record<PushState["kind"], string> = {
+  on: "notifications are on.",
+  "needs-install": "add Muninn to the Home Screen first (Share, Add to Home Screen), then open it from there.",
+  unsupported: "this browser can't receive notifications.",
+  "server-off": "the server has no push key yet.",
+  blocked: "notifications are blocked. On iPhone: Settings, Notifications, Muninn.",
+  off: "notifications are off.",
+  lost: "no longer subscribed. Turn notifications on again.",
+  failing: "the last notification failed (see below).",
+};
 
 interface SettingsResp {
   settings: Record<string, string | null>;
@@ -13,21 +25,12 @@ interface SettingsResp {
   vectorize: boolean;
 }
 
-function b64urlToBytes(s: string): Uint8Array<ArrayBuffer> {
-  const b64 = s.replace(/-/g, "+").replace(/_/g, "/") + "===".slice((s.length + 3) % 4);
-  const bin = atob(b64);
-  const out = new Uint8Array(bin.length);
-  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
-  return out;
-}
-
-const isStandalone = () => window.matchMedia("(display-mode: standalone)").matches || (navigator as unknown as { standalone?: boolean }).standalone === true;
-
 export function Settings({ onSignedOut }: { onSignedOut: () => void }) {
   const [s, setS] = useState<SettingsResp | null>(null);
   const [msg, setMsg] = useState("");
   const [passkeys, setPasskeys] = useState<{ id: string; label: string; created_at: string; last_used_at: string | null }[]>([]);
-  const [devices, setDevices] = useState<{ id: string; device_label: string | null; created_at: string; last_ok_at: string | null }[]>([]);
+  const [devices, setDevices] = useState<{ id: string; device_label: string | null; created_at: string; last_ok_at: string | null; last_error: string | null; last_error_at: string | null }[]>([]);
+  const [here, setHere] = useState<PushState | null>(null);
   const [form, setForm] = useState<Record<string, string>>({});
 
   const load = async () => {
@@ -36,26 +39,27 @@ export function Settings({ onSignedOut }: { onSignedOut: () => void }) {
     setForm(Object.fromEntries(Object.entries(r.settings).map(([k, v]) => [k, v ?? ""])));
     setPasskeys((await api<{ passkeys: typeof passkeys }>("/api/auth/passkeys")).passkeys);
     setDevices((await api<{ devices: typeof devices }>("/api/devices")).devices);
+    setHere(await devicePushState(r.vapid_public_key).catch(() => null));
   };
   useEffect(() => {
     load().catch((e) => setMsg(errText(e)));
   }, []);
 
-  async function enablePush() {
+  async function turnOn() {
     setMsg("");
     try {
-      if (!("serviceWorker" in navigator) || !("PushManager" in window)) {
-        return setMsg(isStandalone() ? "This browser does not support web push." : "On iPhone, add Muninn to the Home Screen first (Share → Add to Home Screen), then open it from there.");
-      }
-      if (!s?.vapid_public_key) return setMsg("Push is not configured on the server (VAPID_PUBLIC_KEY is empty).");
-      const perm = await Notification.requestPermission();
-      if (perm !== "granted") return setMsg("Notifications are blocked. Allow them in the phone's settings.");
-      const reg = await navigator.serviceWorker.ready;
-      const sub = (await reg.pushManager.getSubscription()) ?? (await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: b64urlToBytes(s.vapid_public_key) }));
-      const label = /iPhone|iPad/.test(navigator.userAgent) ? "iPhone" : /Android/.test(navigator.userAgent) ? "Android" : "Computer";
-      await api("/api/push/subscribe", { body: { ...sub.toJSON(), device_label: label } });
-      const r = await api<{ sent: number }>("/api/push/test", { method: "POST", body: {} });
-      setMsg(r.sent ? "Reminders are on. A test notification is on its way." : "Subscribed, but the test push did not go through. Check the Worker logs.");
+      setMsg((await enablePush(s?.vapid_public_key ?? null)).message);
+      load();
+    } catch (e) {
+      setMsg(errText(e));
+    }
+  }
+
+  async function sendTest() {
+    setMsg("");
+    try {
+      const r = await api<{ sent: number; errors: string[] }>("/api/push/test", { method: "POST", body: {} });
+      setMsg(r.sent ? `Test sent to ${r.sent} device${r.sent === 1 ? "" : "s"}.${r.errors.length ? ` ${r.errors.join(" ")}` : ""}` : r.errors[0] ?? "No device to send to. Turn notifications on first.");
       load();
     } catch (e) {
       setMsg(errText(e));
@@ -112,14 +116,23 @@ export function Settings({ onSignedOut }: { onSignedOut: () => void }) {
       {msg && <p className="notice">{msg}</p>}
 
       <section className="card">
-        <h3>Reminders</h3>
-        <button className="btn primary" onClick={enablePush}>
-          Turn on reminders on this device
-        </button>
+        <h3>Notifications</h3>
+        {here && <p className="small">This device: {HERE_TEXT[here.kind]}</p>}
+        <div className="row">
+          <button className="btn primary" onClick={turnOn}>
+            {here?.kind === "on" ? "Turn on again" : "Turn on notifications on this device"}
+          </button>
+          {devices.length > 0 && (
+            <button className="btn" onClick={sendTest}>
+              Send a test
+            </button>
+          )}
+        </div>
         <ul className="plain">
           {devices.map((d) => (
             <li key={d.id}>
-              {d.device_label ?? "Device"} <span className="muted small">added {ago(d.created_at)}{d.last_ok_at ? `, last push ${ago(d.last_ok_at)}` : ""}</span>{" "}
+              {d.device_label ?? "Device"} <span className="muted small">added {ago(d.created_at)}{d.last_ok_at ? `, last push ${ago(d.last_ok_at)}` : ", nothing delivered yet"}</span>{" "}
+              {d.last_error && <span className="error small">Failed {d.last_error_at ? ago(d.last_error_at) : ""}: {d.last_error}</span>}{" "}
               <button className="btn ghost small danger" onClick={() => api(`/api/devices/${d.id}`, { method: "DELETE" }).then(load)}>
                 Remove
               </button>
@@ -158,6 +171,25 @@ export function Settings({ onSignedOut }: { onSignedOut: () => void }) {
         <div className="row">
           {field("start_hour", "All-day reminders at", "time")}
           {field("evening_hour", "Evening reminders at", "time")}
+        </div>
+        <Toggle
+          on={form.tips_push !== "0"}
+          label="Daily suggestion"
+          hint="Once a day, the best new suggestion (a birthday to prepare, a warranty ending, money owed). Each one is sent only once."
+          onToggle={() => setForm({ ...form, tips_push: form.tips_push === "0" ? "1" : "0" })}
+        />
+        <div className="row">
+          {field("nudge_time", "Suggestion at", "time")}
+          <label className="field">
+            Heads-up before calendar events
+            <select value={form.event_lead_min ?? "15"} onChange={(e) => setForm({ ...form, event_lead_min: e.target.value })}>
+              {["0", "5", "10", "15", "30", "60"].map((v) => (
+                <option key={v} value={v}>
+                  {v === "0" ? "Off" : `${v} minutes`}
+                </option>
+              ))}
+            </select>
+          </label>
         </div>
         <button className="btn primary">Save</button>
       </form>

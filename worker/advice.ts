@@ -132,6 +132,8 @@ export interface TipView {
   because: Because[];
   domain: string;
   item_id: string | null;
+  /** Score after the user's feedback weighting: decides whether a tip is worth a push. */
+  score: number;
 }
 
 async function feedback(repo: Repo, now: Date): Promise<Record<string, RuleFeedback>> {
@@ -176,6 +178,7 @@ export async function currentTips(repo: Repo, now: Date, tz: string, max = 3): P
         because: c.because,
         domain: r.domain,
         item_id: r.item_id,
+        score: p.weighted,
       };
     }),
   );

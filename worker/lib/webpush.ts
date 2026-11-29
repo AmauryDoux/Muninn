@@ -81,6 +81,21 @@ export async function vapidJwt(audience: string, keys: VapidKeys, now = Date.now
   return `${input}.${toB64url(sig)}`;
 }
 
+/**
+ * True when the private key belongs to the public key: a JWT signed with one verifies with the other. A mismatch
+ * (a key pasted from another pair) makes every push service refuse every message, so the health view checks this.
+ */
+export async function vapidKeysMatch(keys: Omit<VapidKeys, "subject">): Promise<boolean> {
+  try {
+    const jwt = await vapidJwt("https://web.push.apple.com", { ...keys, subject: "mailto:check@example.invalid" });
+    const [h, c, sig] = jwt.split(".");
+    const pub = await crypto.subtle.importKey("raw", fromB64url(keys.publicKey), { name: "ECDSA", namedCurve: "P-256" }, false, ["verify"]);
+    return await crypto.subtle.verify({ name: "ECDSA", hash: "SHA-256" }, pub, fromB64url(sig), utf8(`${h}.${c}`));
+  } catch {
+    return false;
+  }
+}
+
 export interface PushResult {
   ok: boolean;
   status: number;

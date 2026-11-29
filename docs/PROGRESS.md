@@ -1,5 +1,12 @@
 # Progress and decisions
 
+## 2026-11-29: proactive notifications
+
+- **Why:** the user said Muninn sent no notifications and didn't act like an assistant. The push code worked, but (1) the app never told you when a phone wasn't subscribed, was subscribed with an old key, or had been dropped by Apple, so failures were silent; (2) only dated tasks were ever pushed: the brief was skipped on days with no task even with a birthday coming or meetings booked, suggestions (tips) were only visible in the app, and calendar events never notified.
+- **Daily schedule (defaults, all in Settings):** morning brief at 07:00 (tasks, today's events with the first start time, important dates in the next 3 days); reminders as before; one **daily suggestion** at 12:30 (the best tip scoring >= 50 after feedback weighting, each tip pushed at most once, `tips.pushed_at`); a **heads-up 15 minutes before each timed Google Calendar event** (once per start time, `calendar_events.notified_start`; skipped, not delayed, in quiet hours; not counted toward the cap); weekly review Sunday 18:00. Quiet hours 22:00 to 07:00. Daily cap default raised from 3 to 5.
+- **Diagnostics:** each push records the device's error in words (`push_subscriptions.last_error`, `fail_count`); a 404/410 removal is kept as a `push_gone` event. `/api/health` checks that VAPID_PRIVATE_KEY belongs to VAPID_PUBLIC_KEY (sign + verify) and reports a failing or removed device. `POST /api/push/check` lets a browser ask whether its own subscription is known (needs its auth secret, read-only, no fresh sign-in), so Today shows a banner with a one-tap fix when this phone isn't getting notifications. Re-enabling replaces a subscription made with an old key. CI warns when a required Worker secret (DATA_KEY, VAPID_PRIVATE_KEY, ANTHROPIC_API_KEY) is missing.
+- **Migration 0006** (additive): the columns above. Settings keys `tips_push`, `nudge_time`, `event_lead_min` (0, 5, 10, 15, 30 or 60).
+
 ## 2026-11-27: deploy on push to main
 - The CI `deploy` job is the normal way to ship: push to `main` → tests → `check:ai` (key from a GitHub secret, still required) → live config check → D1 migrations → `wrangler deploy`. Setup in docs/DEPLOY.md, phone only.
 - New `scripts/check-live-config.mjs`: `wrangler deploy` replaces every binding and plain var, so a missing repository variable would silently unbind R2 or change the push key. The job now reads the live Worker's bindings first and stops on a dropped or repointed binding or a VAPID change (override: `ALLOW_CONFIG_DRIFT=true` for one run).

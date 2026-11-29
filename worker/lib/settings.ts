@@ -35,6 +35,9 @@ export const USER_SETTING_KEYS = [
   "ai_budget_usd",
   "tz_follow",
   "holidays",
+  "tips_push",
+  "nudge_time",
+  "event_lead_min",
 ] as const;
 
 export function reminderSettings(m: Map<string, string>): ReminderSettings {

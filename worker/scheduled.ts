@@ -19,7 +19,12 @@ import { embed } from "./ai";
 import { refreshPatterns, refreshTips, refreshWeather } from "./advice";
 import { fireTriggers } from "./engine";
 import { inQuietHours } from "./core/time";
-import { briefNotice, reminderNotice } from "./core/notify";
+import { briefHasContent, briefNotice, eventNotice, reminderNotice, tipNotice, type BriefParts } from "./core/notify";
+import { eventsDue, nudgeSettings, tipPushDue, TIP_PUSH_MIN_SCORE, type EventRow, type NudgeSettings } from "./core/nudges";
+import { daySummary } from "./calendar";
+import { googleEvents } from "./google";
+import { currentTips } from "./advice";
+import { civilToIso } from "./core/time";
 import { getSetting, setSetting } from "./lib/settings";
 
 export async function runScheduled(env: Env, now = new Date()): Promise<void> {
@@ -40,6 +45,11 @@ export async function runScheduled(env: Env, now = new Date()): Promise<void> {
   // Triggers first, so a task they create is reminded in this same run.
   await job("triggers", () => fireTriggers(repo, now, rs.tz));
   await job("reminders", () => reminders(repo, rs, now));
+  const ns = nudgeSettings(settings);
+  if (await pushReady(repo)) {
+    await job("event-heads-up", () => eventHeadsUps(repo, rs, ns, now));
+    await job("tip-push", () => tipPush(repo, rs, ns, now));
+  }
 
   const at = (h: number) => p.hour === h && p.minute < 5;
   if (at(3)) await job("patterns", () => refreshPatterns(repo, now, rs.tz));
@@ -71,19 +81,38 @@ async function reminders(repo: Repo, rs: ReturnType<typeof reminderSettings>, no
   const today = civilOf(now, rs.tz);
   const dayStart = startOfLocalDay(today, rs.tz);
   const dayEnd = startOfLocalDay(addDays(today, 1), rs.tz);
-  const sent = await db
-    .prepare("SELECT nudge_type FROM events WHERE type = 'push_sent' AND at >= ?")
-    .bind(dayStart.toISOString())
-    .all<{ nudge_type: string }>();
+  const sent = await sentToday(db, dayStart);
   const g = groupItems(results, now, dayStart, dayEnd);
   const due = dueReminders(results, now, rs);
+  const briefSentToday = sent.includes("brief");
+  // Calendar events and dates are only looked at when the brief could go out in this run, and only once a day: on a
+  // day with nothing to say, the cron would otherwise decrypt the calendar every 5 minutes until quiet hours. Only
+  // counts are cached (in plain settings); titles are read again when the brief is actually sent.
+  let parts: Omit<BriefParts, "titles" | "holiday"> = { today: g.today.length, overdue: g.overdue.length };
+  let extras: BriefExtras | null = null;
+  if (!briefSentToday && briefTimeReached(now, rs)) {
+    const day = civilToIso(today);
+    let counts: BriefCounts | null = null;
+    try {
+      const c = JSON.parse((await getSetting(db, "brief_extras")) ?? "null") as BriefCounts | null;
+      if (c?.day === day) counts = c;
+    } catch {
+      /* recompute */
+    }
+    if (!counts) {
+      extras = await briefExtras(repo, now, rs.tz);
+      counts = { day, events: extras.events, dates: extras.dates.length };
+      await setSetting(db, "brief_extras", JSON.stringify(counts));
+    }
+    parts = { ...parts, events: counts.events, dates: { count: counts.dates, titles: null } };
+  }
   const plan = planPush({
     due,
     now,
     s: rs,
-    pushesSentToday: sent.results.length,
-    briefSentToday: sent.results.some((r) => r.nudge_type === "brief"),
-    briefHasContent: g.today.length + g.overdue.length > 0,
+    pushesSentToday: sent.length,
+    briefSentToday,
+    briefHasContent: briefHasContent({ ...parts, titles: null }),
   });
   if (!plan.pushes) {
     if (plan.held) console.log("push held", plan.held, due.length);
@@ -105,7 +134,12 @@ async function reminders(repo: Repo, rs: ReturnType<typeof reminderSettings>, no
   };
   const badge = g.today.length + g.overdue.length;
   const payload = plan.brief
-    ? briefNotice({ today: g.today.length, overdue: g.overdue.length, titles: await titlesOf([...g.overdue, ...g.today].map((i) => i.id)), holiday: await holidayGreeting(repo, today, rs.tz) })
+    ? briefNotice({
+        ...parts,
+        titles: await titlesOf([...g.overdue, ...g.today].map((i) => i.id)),
+        dates: parts.dates?.count ? { count: parts.dates.count, titles: showTitles ? (extras ?? (await briefExtras(repo, now, rs.tz))).dates : null } : null,
+        holiday: await holidayGreeting(repo, today, rs.tz),
+      })
     : reminderNotice({
         ids: [...new Set(plan.reminders.map((r) => r.itemId))],
         titles: await titlesOf([...new Set(plan.reminders.map((r) => r.itemId))]),
@@ -157,7 +191,7 @@ async function housekeeping(env: Env, now: Date) {
   await db.batch([
     db.prepare("DELETE FROM sessions WHERE expires_at < ?").bind(iso),
     db.prepare("DELETE FROM auth_attempts WHERE at < ?").bind(new Date(now.getTime() - 86400_000).toISOString()),
-    db.prepare("DELETE FROM events WHERE type = 'push_failed' AND at < ?").bind(new Date(now.getTime() - 30 * 86400_000).toISOString()),
+    db.prepare("DELETE FROM events WHERE type IN ('push_failed', 'push_gone') AND at < ?").bind(new Date(now.getTime() - 30 * 86400_000).toISOString()),
     db.prepare("DELETE FROM settings WHERE key LIKE 'review:%' AND key < ?").bind(`review:${new Date(now.getTime() - 60 * 86400_000).toISOString().slice(0, 10)}`),
     db.prepare("DELETE FROM settings WHERE key LIKE 'brief:%' AND key < ?").bind(`brief:${new Date(now.getTime() - 3 * 86400_000).toISOString().slice(0, 10)}`),
     ...expired.map((r) => db.prepare("DELETE FROM settings WHERE key = ?").bind(r.key)),
@@ -185,8 +219,8 @@ async function weeklyReviewPush(repo: Repo, rs: ReturnType<typeof reminderSettin
   const db = repo.db;
   if (inQuietHours(now, rs.tz, rs.quietStart, rs.quietEnd)) return;
   const dayStart = startOfLocalDay(civilOf(now, rs.tz), rs.tz).toISOString();
-  const sent = await db.prepare("SELECT nudge_type FROM events WHERE type = 'push_sent' AND at >= ?").bind(dayStart).all<{ nudge_type: string }>();
-  if (sent.results.some((r) => r.nudge_type === "review") || sent.results.length >= rs.dailyCap) return;
+  const sent = await sentToday(db, new Date(dayStart));
+  if (sent.includes("review") || sent.length >= rs.dailyCap) return;
   const review = await buildReview(repo, now, rs.tz);
   const c = review.counts;
   if (!c.done && !c.slipped && !c.coming && !c.ideas) return;
@@ -204,4 +238,138 @@ async function recordPushFailure(db: D1Database, iso: string, nudge: string): Pr
     .prepare("INSERT INTO events (id, at, type, nudge_type, payload_json) VALUES (?, ?, 'push_failed', ?, '{}')")
     .bind(crypto.randomUUID(), iso, nudge)
     .run();
+}
+
+/** Push is possible at all: keys set and at least one device. Without it nothing is marked as sent. */
+async function pushReady(repo: Repo): Promise<boolean> {
+  if (!repo.env.VAPID_PUBLIC_KEY || !repo.env.VAPID_PRIVATE_KEY) return false;
+  return !!(await repo.db.prepare("SELECT 1 FROM push_subscriptions LIMIT 1").first());
+}
+
+/** Kinds of pushes sent since the local day started. Calendar heads-ups are left out: they don't count toward the cap. */
+async function sentToday(db: D1Database, dayStart: Date): Promise<string[]> {
+  const { results } = await db
+    .prepare("SELECT nudge_type FROM events WHERE type = 'push_sent' AND at >= ? AND COALESCE(nudge_type, '') != 'event'")
+    .bind(dayStart.toISOString())
+    .all<{ nudge_type: string }>();
+  return results.map((r) => r.nudge_type);
+}
+
+function briefTimeReached(now: Date, rs: ReturnType<typeof reminderSettings>): boolean {
+  if (inQuietHours(now, rs.tz, rs.quietStart, rs.quietEnd)) return false;
+  const p = localParts(now, rs.tz);
+  const [h, m] = rs.briefTime.split(":").map(Number);
+  return p.hour * 60 + p.minute >= h * 60 + m;
+}
+
+interface BriefCounts {
+  day: string;
+  events: { count: number; first: string | null };
+  dates: number;
+}
+
+interface BriefExtras {
+  events: { count: number; first: string | null };
+  /** "Emma's birthday today", "Wedding anniversary Tue": important dates today and in the next 3 days. */
+  dates: string[];
+}
+
+const hhmm = (iso: string, tz: string) => new Intl.DateTimeFormat("en-GB", { timeZone: tz, hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).format(new Date(iso));
+
+/** Today's calendar events and the important dates coming up, for the brief. Never throws: the brief goes out regardless. */
+async function briefExtras(repo: Repo, now: Date, tz: string): Promise<BriefExtras> {
+  try {
+    const day = await daySummary(repo, now, tz, googleEvents(repo));
+    const evs = day.today.filter((e) => e.kind === "event");
+    const timed = evs.flatMap((e) => (e.kind === "event" && e.at ? [e.at] : [])).sort();
+    const soonLimit = civilToIso(addDays(civilOf(now, tz), 3));
+    const wd = (d: string) => new Intl.DateTimeFormat("en-GB", { timeZone: "UTC", weekday: "short" }).format(new Date(`${d}T12:00:00Z`));
+    const dates = [
+      ...day.today.flatMap((e) => (e.kind === "date" ? [`${e.title} today`] : [])),
+      ...day.soon.flatMap((e) => (e.kind === "date" && e.date <= soonLimit ? [`${e.title} ${wd(e.date)}`] : [])),
+    ];
+    return { events: { count: evs.length, first: timed[0] ? hhmm(timed[0], tz) : null }, dates };
+  } catch (e) {
+    console.warn("brief extras unavailable", e instanceof Error ? e.message : e);
+    return { events: { count: 0, first: null }, dates: [] };
+  }
+}
+
+/**
+ * A heads-up before each timed calendar event (Google calendars Muninn reads). Marked per start time, so a moved
+ * event gets a new one and a retry after a failed push does not send it twice.
+ */
+async function eventHeadsUps(repo: Repo, rs: ReturnType<typeof reminderSettings>, ns: NudgeSettings, now: Date) {
+  if (ns.eventLeadMin <= 0) return;
+  const db = repo.db;
+  const { results } = await db
+    .prepare(
+      `SELECT e.id, e.all_day, e.start_at, e.notified_start, e.title_enc, e.location_enc FROM calendar_events e
+       JOIN google_calendars c ON c.id = e.calendar_id
+       WHERE c.enabled = 1 AND e.all_day = 0 AND e.start_at > ? AND e.start_at <= ? ORDER BY e.start_at LIMIT 10`,
+    )
+    .bind(now.toISOString(), new Date(now.getTime() + ns.eventLeadMin * 60_000).toISOString())
+    .all<EventRow & { title_enc: string; location_enc: string | null }>();
+  const due = eventsDue(results, now, rs, ns.eventLeadMin) as (EventRow & { title_enc: string; location_enc: string | null })[];
+  if (!due.length) return;
+  const showTitles = (await getSetting(db, "push_titles")) !== "0";
+  for (const ev of due.slice(0, 3)) {
+    let title: string | null = null;
+    let location: string | null = null;
+    if (showTitles) {
+      try {
+        title = await repo.cipher.decrypt(ev.title_enc, `calendar_events:${ev.id}:title`);
+        location = await repo.cipher.decryptNullable(ev.location_enc, `calendar_events:${ev.id}:location`);
+      } catch {
+        /* counts only */
+      }
+    }
+    const minutes = Math.max(1, Math.round((Date.parse(ev.start_at) - now.getTime()) / 60_000));
+    const delivered = await pushAll(repo, eventNotice({ id: ev.id, title, at: hhmm(ev.start_at, rs.tz), minutes, location }));
+    if (delivered === 0) {
+      await recordPushFailure(db, now.toISOString(), "event");
+      continue;
+    }
+    await db.batch([
+      db.prepare("UPDATE calendar_events SET notified_start = ? WHERE id = ? AND start_at = ?").bind(ev.start_at, ev.id, ev.start_at),
+      db
+        .prepare("INSERT INTO events (id, at, type, nudge_type, payload_json) VALUES (?, ?, 'push_sent', 'event', ?)")
+        .bind(crypto.randomUUID(), now.toISOString(), JSON.stringify({ devices: delivered })),
+    ]);
+  }
+}
+
+/**
+ * Once a day at the nudge time, the best suggestion not pushed before (birthday prep, a warranty ending, a debt
+ * getting old...). Each tip is pushed at most once; acting on it or dismissing it stays in the app.
+ */
+async function tipPush(repo: Repo, rs: ReturnType<typeof reminderSettings>, ns: NudgeSettings, now: Date) {
+  const db = repo.db;
+  const todayIso = civilToIso(civilOf(now, rs.tz));
+  const dayStart = startOfLocalDay(civilOf(now, rs.tz), rs.tz);
+  const sent = await sentToday(db, dayStart);
+  const handled = (await getSetting(db, "nudge_day")) === todayIso || sent.includes("tip");
+  if (!tipPushDue({ now, s: rs, n: ns, sentToday: handled, pushesSentToday: sent.length })) return;
+  // Whatever happens next, today's suggestion is handled: an empty or failed day is not retried every 5 minutes.
+  await setSetting(db, "nudge_day", todayIso);
+  const tips = (await currentTips(repo, now, rs.tz, 10)).filter((t) => t.score >= TIP_PUSH_MIN_SCORE);
+  if (!tips.length) return;
+  const ph = tips.map(() => "?").join(",");
+  const { results: pushed } = await db
+    .prepare(`SELECT id FROM tips WHERE pushed_at IS NOT NULL AND id IN (${ph})`)
+    .bind(...tips.map((t) => t.id))
+    .all<{ id: string }>();
+  const done = new Set(pushed.map((r) => r.id));
+  const tip = tips.find((t) => !done.has(t.id));
+  if (!tip) return;
+  const showTitles = (await getSetting(db, "push_titles")) !== "0";
+  const delivered = await pushAll(repo, tipNotice(showTitles ? { title: tip.title, body: tip.wording ?? tip.body } : { title: null, body: null }));
+  const iso = now.toISOString();
+  if (delivered === 0) return recordPushFailure(db, iso, "tip");
+  await db.batch([
+    db.prepare("UPDATE tips SET pushed_at = ? WHERE id = ?").bind(iso, tip.id),
+    db
+      .prepare("INSERT INTO events (id, at, type, nudge_type, payload_json) VALUES (?, ?, 'push_sent', 'tip', ?)")
+      .bind(crypto.randomUUID(), iso, JSON.stringify({ rule: tip.rule, devices: delivered })),
+  ]);
 }

@@ -14,6 +14,7 @@ import { Tips } from "./tips";
 import { UndoToast } from "./undo";
 import { ReviewScreen } from "./review";
 import { TzBanner, checkTz } from "./tzbanner";
+import { PushBanner } from "./pushbanner";
 
 interface Status {
   setup_done: boolean;
@@ -100,6 +101,8 @@ function Main({ hasPasskey, onSignedOut, onPasskeyAdded }: { hasPasskey: boolean
   const [brief, setBrief] = useState<Brief | null>(null);
   const [queued, setQueued] = useState(queuedCount());
   const [tzOffer, setTzOffer] = useState<{ zone: string; saved: string } | null>(null);
+  // undefined until settings load: the push banner waits for the server's key.
+  const [vapid, setVapid] = useState<string | null | undefined>(undefined);
   const hash = useHash();
   const loaded = useRef(false);
 
@@ -126,8 +129,9 @@ function Main({ hasPasskey, onSignedOut, onPasskeyAdded }: { hasPasskey: boolean
   useEffect(() => {
     if (loaded.current) return;
     loaded.current = true;
-    api<{ settings: Record<string, string | null> }>("/api/settings").then(async (r) => {
+    api<{ settings: Record<string, string | null>; vapid_public_key: string | null }>("/api/settings").then(async (r) => {
       setTz(r.settings.tz);
+      setVapid(r.vapid_public_key);
       const zone = await checkTz(r.settings);
       if (zone && r.settings.tz) setTzOffer({ zone, saved: r.settings.tz });
     });
@@ -200,6 +204,7 @@ function Main({ hasPasskey, onSignedOut, onPasskeyAdded }: { hasPasskey: boolean
             {tab === "home" && (
               <>
                 {!hasPasskey && <PasskeyNudge onAdded={onPasskeyAdded} />}
+                {vapid !== undefined && <PushBanner vapid={vapid} />}
                 {tzOffer && (
                   <TzBanner
                     zone={tzOffer.zone}

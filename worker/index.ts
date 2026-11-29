@@ -18,6 +18,7 @@ import {
   deleteDevice,
   putSettings,
   subscribePush,
+  checkPush,
   testPush,
   transcribeAudio,
   unsubscribePush,
@@ -194,6 +195,7 @@ async function api(req: Request, env: Env): Promise<Response> {
     return subscribePush(repo, req);
   }
   if (path === "/api/push/unsubscribe" && m === "POST") return unsubscribePush(repo, req);
+  if (path === "/api/push/check" && m === "POST") return checkPush(repo, req);
   if (path === "/api/push/test" && m === "POST") return testPush(repo);
   if (path === "/api/devices" && m === "GET") return listDevices(repo);
   if ((mm = path.match(new RegExp(`^/api/devices/${ID}$`))) && m === "DELETE") return deleteDevice(repo, mm[1]);
