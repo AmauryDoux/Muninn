@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { readFileSync } from "node:fs";
 // @ts-expect-error plain .mjs script without types
-import { compareBindings, configBindings, liveBindings, stripJsonc } from "../scripts/check-live-config.mjs";
+import { compareBindings, configBindings, liveBindings, missingSecrets, stripJsonc } from "../scripts/check-live-config.mjs";
 // @ts-expect-error plain .mjs script without types
 import { fillConfig } from "../scripts/ci-config.mjs";
 
@@ -60,5 +60,17 @@ describe("live config check", () => {
   it("stops when a binding changes type", () => {
     const live = liveBindings([{ type: "kv_namespace", name: "BACKUPS", namespace_id: "x" }]);
     expect(compareBindings(live, next()).stops[0]).toMatch(/change type/);
+  });
+});
+
+describe("required secrets", () => {
+  it("names the secrets missing from the live Worker, never their values", () => {
+    const live = [
+      { type: "secret_text", name: "DATA_KEY" },
+      { type: "secret_text", name: "ANTHROPIC_API_KEY" },
+      { type: "plain_text", name: "VAPID_PRIVATE_KEY", text: "a var is not a secret" },
+    ];
+    expect(missingSecrets(live)).toEqual(["VAPID_PRIVATE_KEY"]);
+    expect(missingSecrets([...live, { type: "secret_text", name: "VAPID_PRIVATE_KEY" }])).toEqual([]);
   });
 });

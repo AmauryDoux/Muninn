@@ -141,7 +141,7 @@ export interface ResolvedWindow {
   dueAt: Date | null;
 }
 
-function parseTime(t: string | null | undefined): { h: number; m: number } | null {
+export function parseTime(t: string | null | undefined): { h: number; m: number } | null {
   if (!t) return null;
   const m = /^([01]?\d|2[0-3]):([0-5]\d)$/.exec(t);
   return m ? { h: Number(m[1]), m: Number(m[2]) } : null;

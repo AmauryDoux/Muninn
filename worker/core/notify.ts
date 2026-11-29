@@ -8,7 +8,8 @@ export interface Notice {
   body: string;
   url: string;
   tag: string;
-  badge: number;
+  /** Open items for today plus overdue, for the Home Screen badge. Left out: the badge stays as it is. */
+  badge?: number;
 }
 
 const clip = (t: string) => (t.length > MAX_TITLE ? `${t.slice(0, MAX_TITLE - 1)}…` : t);
@@ -39,10 +40,50 @@ export function reminderNotice(o: { ids: string[]; titles: string[] | null; endi
   };
 }
 
-/** `holiday`: a greeting for today ("Happy Thanksgiving!"), used as the title. Holiday names are not private. */
-export function briefNotice(o: { today: number; overdue: number; titles: string[] | null; holiday?: string | null }): Notice {
-  const counts = [`${o.today} for today`];
-  if (o.overdue) counts.push(`${o.overdue} overdue`);
-  const body = o.titles?.length ? `${counts.join(", ")}: ${listTitles(o.titles)}` : counts.join(", ");
-  return { title: o.holiday || "Morning brief", body, url: "/?view=brief", tag: "brief", badge: o.today + o.overdue };
+export interface BriefParts {
+  today: number;
+  overdue: number;
+  /** Titles of overdue then today's items, or null when titles are off. */
+  titles: string[] | null;
+  /** A greeting for today ("Happy Thanksgiving!"), used as the title. Holiday names are not private. */
+  holiday?: string | null;
+  /** Timed calendar events today; `first` is the local start of the first one ("09:30"). */
+  events?: { count: number; first: string | null } | null;
+  /** Important dates in the next few days: titles with their day ("Emma's birthday Tue"), or null when titles are off. */
+  dates?: { count: number; titles: string[] | null } | null;
+}
+
+/** True when the brief has something worth a push. A day with nothing at all sends nothing. */
+export function briefHasContent(b: BriefParts): boolean {
+  return b.today + b.overdue > 0 || !!b.events?.count || !!b.dates?.count;
+}
+
+/** The morning brief: what is due, today's events and dates coming up, one line each. */
+export function briefNotice(o: BriefParts): Notice {
+  const lines: string[] = [];
+  if (o.today + o.overdue > 0) {
+    const counts = [`${o.today} for today`];
+    if (o.overdue) counts.push(`${o.overdue} overdue`);
+    lines.push(o.titles?.length ? `${counts.join(", ")}: ${listTitles(o.titles)}` : counts.join(", "));
+  }
+  if (o.events?.count) {
+    const n = o.events.count;
+    lines.push(n === 1 ? `1 event${o.events.first ? ` at ${o.events.first}` : ""}` : `${n} events${o.events.first ? `, first at ${o.events.first}` : ""}`);
+  }
+  if (o.dates?.count) lines.push(o.dates.titles?.length ? `Coming up: ${listTitles(o.dates.titles)}` : `${plural(o.dates.count, "date")} coming up`);
+  return { title: o.holiday || "Morning brief", body: lines.join("\n"), url: "/?view=brief", tag: "brief", badge: o.today + o.overdue };
+}
+
+/** The daily suggestion: one tip, pushed once. Opens Today, where the tip can be acted on or dismissed. */
+export function tipNotice(o: { title: string | null; body: string | null }): Notice {
+  if (!o.title) return { title: "Muninn", body: "A suggestion is waiting for you", url: "/", tag: "tip" };
+  return { title: clip(o.title), body: (o.body ?? "").slice(0, 240), url: "/", tag: "tip" };
+}
+
+/** A heads-up before a calendar event. `at` is the local start ("09:30"), `minutes` how far away it is. */
+export function eventNotice(o: { id: string; title: string | null; at: string; minutes: number; location: string | null }): Notice {
+  const when = `${o.at}, in ${o.minutes <= 1 ? "1 minute" : `${o.minutes} minutes`}`;
+  if (!o.title) return { title: "Event soon", body: `Starts ${when}`, url: "/?view=upcoming", tag: `event-${o.id}` };
+  const body = o.location ? `${when}\n${clip(o.location)}` : when;
+  return { title: clip(o.title), body, url: "/?view=upcoming", tag: `event-${o.id}` };
 }

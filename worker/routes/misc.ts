@@ -7,7 +7,8 @@ import { addDays, civilOf, civilToIso, inQuietHours, isValidTimeZone, startOfLoc
 import { HttpError, json, readJson, str } from "../lib/http";
 import { USER_SETTING_KEYS, getSettingsMap, setSetting } from "../lib/settings";
 import { ulid } from "../lib/ulid";
-import { isAllowedPushEndpoint, sendPush } from "../lib/webpush";
+import { isAllowedPushEndpoint, sendPush, vapidKeysMatch } from "../lib/webpush";
+import { DEFAULT_NUDGE_SETTINGS, EVENT_LEADS, pushErrorText } from "../core/nudges";
 import type { ItemRow, Repo } from "../repo";
 import { briefText } from "../brief";
 import { daySummary, type DaySummary, type EventSource } from "../calendar";
@@ -25,7 +26,8 @@ export async function subscribePush(repo: Repo, req: Request): Promise<Response>
   await repo.db
     .prepare(
       `INSERT INTO push_subscriptions (id, endpoint, p256dh, auth, device_label, created_at) VALUES (?, ?, ?, ?, ?, ?)
-       ON CONFLICT(endpoint) DO UPDATE SET p256dh = excluded.p256dh, auth = excluded.auth, device_label = excluded.device_label`,
+       ON CONFLICT(endpoint) DO UPDATE SET p256dh = excluded.p256dh, auth = excluded.auth, device_label = excluded.device_label,
+         last_error = NULL, last_error_at = NULL, fail_count = 0`,
     )
     .bind(ulid(), endpoint, p256dh, auth, label, new Date().toISOString())
     .run();
@@ -39,7 +41,7 @@ export async function unsubscribePush(repo: Repo, req: Request): Promise<Respons
 }
 
 export async function listDevices(repo: Repo): Promise<Response> {
-  const { results } = await repo.db.prepare("SELECT id, device_label, created_at, last_ok_at FROM push_subscriptions ORDER BY created_at").all();
+  const { results } = await repo.db.prepare("SELECT id, device_label, created_at, last_ok_at, last_error, last_error_at FROM push_subscriptions ORDER BY created_at").all();
   return json({ devices: results });
 }
 
@@ -61,35 +63,91 @@ export interface PushPayload {
  * Push to every device now. Payloads are end-to-end encrypted to the device (RFC 8291): Apple and Google relay them
  * but cannot read them. Item titles are included only when the user allows it (`push_titles`).
  */
-export async function pushAll(repo: Repo, payload: PushPayload): Promise<number> {
+export interface PushOutcome {
+  /** Devices that accepted the message. */
+  delivered: number;
+  /** One line per device that did not, in words the user can act on. */
+  failures: { device: string | null; status: number; error: string }[];
+}
+
+export async function pushToDevices(repo: Repo, payload: PushPayload, now = new Date()): Promise<PushOutcome> {
   const env = repo.env;
   if (!env.VAPID_PUBLIC_KEY || !env.VAPID_PRIVATE_KEY) {
     console.warn("VAPID keys not configured; push skipped");
-    return 0;
+    return { delivered: 0, failures: [] };
   }
   const { results } = await repo.db
-    .prepare("SELECT id, endpoint, p256dh, auth FROM push_subscriptions")
-    .all<{ id: string; endpoint: string; p256dh: string; auth: string }>();
-  let ok = 0;
+    .prepare("SELECT id, endpoint, p256dh, auth, device_label FROM push_subscriptions")
+    .all<{ id: string; endpoint: string; p256dh: string; auth: string; device_label: string | null }>();
+  const iso = now.toISOString();
+  const out: PushOutcome = { delivered: 0, failures: [] };
   for (const s of results) {
+    let status = 0;
     try {
       const r = await sendPush(s, payload, { publicKey: env.VAPID_PUBLIC_KEY, privateKey: env.VAPID_PRIVATE_KEY, subject: env.VAPID_SUBJECT });
       if (r.ok) {
-        ok++;
-        await repo.db.prepare("UPDATE push_subscriptions SET last_ok_at = ? WHERE id = ?").bind(new Date().toISOString(), s.id).run();
-      } else if (r.gone) {
-        await repo.db.prepare("DELETE FROM push_subscriptions WHERE id = ?").bind(s.id).run();
-      } else console.warn("push failed", r.status);
+        out.delivered++;
+        await repo.db.prepare("UPDATE push_subscriptions SET last_ok_at = ?, last_error = NULL, fail_count = 0 WHERE id = ?").bind(iso, s.id).run();
+        continue;
+      }
+      status = r.status;
+      if (r.gone) {
+        // The endpoint is dead for good. Keep a trace so the app can say why the device disappeared.
+        await repo.db.batch([
+          repo.db.prepare("DELETE FROM push_subscriptions WHERE id = ?").bind(s.id),
+          repo.db
+            .prepare("INSERT INTO events (id, at, type, nudge_type, payload_json) VALUES (?, ?, 'push_gone', NULL, ?)")
+            .bind(crypto.randomUUID(), iso, JSON.stringify({ device: s.device_label, status })),
+        ]);
+        out.failures.push({ device: s.device_label, status, error: pushErrorText(status) });
+        continue;
+      }
+      console.warn("push failed", status);
     } catch (e) {
       console.warn("push error", e instanceof Error ? e.message : e);
     }
+    const error = pushErrorText(status);
+    out.failures.push({ device: s.device_label, status, error });
+    await repo.db
+      .prepare("UPDATE push_subscriptions SET last_error = ?, last_error_at = ?, fail_count = fail_count + 1 WHERE id = ?")
+      .bind(error, iso, s.id)
+      .run();
   }
-  return ok;
+  return out;
+}
+
+/** Push to every device now; returns how many accepted it. */
+export async function pushAll(repo: Repo, payload: PushPayload): Promise<number> {
+  return (await pushToDevices(repo, payload)).delivered;
 }
 
 export async function testPush(repo: Repo): Promise<Response> {
-  const n = await pushAll(repo, { title: "Muninn", body: "Reminders are on.", url: "/", tag: "test" });
-  return json({ sent: n });
+  const r = await pushToDevices(repo, { title: "Muninn", body: "Notifications are on. This is what a reminder looks like.", url: "/", tag: "test" });
+  return json({ sent: r.delivered, errors: r.failures.map((f) => `${f.device ?? "Device"}: ${f.error}`) });
+}
+
+/**
+ * Is this browser's subscription one the server knows? Lets the app notice, on every launch and without a fresh
+ * sign-in, that a device stopped getting pushes. Needs the subscription's auth secret, which only that browser
+ * holds, so a session cannot probe for other devices. Read-only.
+ */
+export async function checkPush(repo: Repo, req: Request): Promise<Response> {
+  const b = await readJson<{ endpoint?: unknown; auth?: unknown }>(req);
+  const endpoint = str(b.endpoint, "endpoint", 1000);
+  const auth = str(b.auth, "auth", 100);
+  const row = await repo.db
+    .prepare("SELECT auth, last_error FROM push_subscriptions WHERE endpoint = ?")
+    .bind(endpoint)
+    .first<{ auth: string; last_error: string | null }>();
+  const known = !!row && timingSafeEqualStr(row.auth, auth);
+  return json({ known, error: known ? row!.last_error : null });
+}
+
+function timingSafeEqualStr(a: string, b: string): boolean {
+  if (a.length !== b.length) return false;
+  let d = 0;
+  for (let i = 0; i < a.length; i++) d |= a.charCodeAt(i) ^ b.charCodeAt(i);
+  return d === 0;
 }
 
 // ---- settings ----
@@ -113,6 +171,9 @@ export async function getSettings(repo: Repo): Promise<Response> {
     ai_budget_usd: String(DEFAULT_AI_BUDGET_USD),
     tz_follow: "0",
     holidays: "all",
+    tips_push: DEFAULT_NUDGE_SETTINGS.tipsPush ? "1" : "0",
+    nudge_time: DEFAULT_NUDGE_SETTINGS.nudgeTime,
+    event_lead_min: String(DEFAULT_NUDGE_SETTINGS.eventLeadMin),
   };
   for (const k of USER_SETTING_KEYS) out[k] = m.get(k) ?? defaults[k] ?? null;
   return json({ settings: out, vapid_public_key: repo.env.VAPID_PUBLIC_KEY || null, vectorize: !!repo.env.VECTORIZE });
@@ -145,7 +206,9 @@ export async function putSettings(repo: Repo, req: Request): Promise<Response> {
       if (!/^\d+(\.\d{1,2})?$/.test(s) || n < 0.1 || n > 100) throw new HttpError(400, "bad_ai_budget_usd", "Use an amount from 0.10 to 100.");
     } else if (k === "holidays") {
       if (s !== "all" && s !== "federal" && s !== "off") throw new HttpError(400, "bad_holidays");
-    } else if (k === "tips_enabled" || k === "tips_ai" || k === "push_titles" || k === "tz_follow") {
+    } else if (k === "event_lead_min") {
+      if (!(EVENT_LEADS as readonly number[]).includes(Number(s)) || !/^\d+$/.test(s)) throw new HttpError(400, "bad_event_lead_min");
+    } else if (k === "tips_enabled" || k === "tips_ai" || k === "push_titles" || k === "tz_follow" || k === "tips_push") {
       if (s !== "0" && s !== "1") throw new HttpError(400, `bad_${k}`);
     } else if (!HHMM.test(s)) throw new HttpError(400, `bad_${k}`);
     await setSetting(repo.db, k, val);
@@ -246,18 +309,33 @@ export async function getHealth(repo: Repo): Promise<Response> {
   const db = repo.db;
   const m = await getSettingsMap(db);
   const week = new Date(Date.now() - 7 * 86400_000).toISOString();
-  const [lastPush, pushFailed, aiErrors, devices, missingVectors] = await Promise.all([
+  const [lastPush, pushFailed, aiErrors, devices, missingVectors, failing, gone] = await Promise.all([
     db.prepare("SELECT MAX(last_ok_at) AS at FROM push_subscriptions").first<{ at: string | null }>(),
     db.prepare("SELECT COUNT(*) AS n FROM events WHERE type = 'push_failed' AND at >= ?").bind(week).first<{ n: number }>(),
     db.prepare("SELECT COUNT(*) AS n FROM events WHERE type = 'model_error' AND at >= ?").bind(week).first<{ n: number }>(),
     db.prepare("SELECT COUNT(*) AS n FROM push_subscriptions").first<{ n: number }>(),
     db.prepare("SELECT COUNT(*) AS n FROM items i WHERE NOT EXISTS (SELECT 1 FROM capture_vectors v WHERE v.item_id = i.id)").first<{ n: number }>(),
+    // Devices whose last attempt failed (a success resets fail_count).
+    db.prepare("SELECT device_label, last_error FROM push_subscriptions WHERE fail_count > 0 ORDER BY last_error_at DESC LIMIT 1").first<{ device_label: string | null; last_error: string | null }>(),
+    db.prepare("SELECT at, payload_json FROM events WHERE type = 'push_gone' AND at >= ? ORDER BY at DESC LIMIT 1").bind(week).first<{ at: string; payload_json: string | null }>(),
   ]);
+  const configured = !!(repo.env.VAPID_PUBLIC_KEY && repo.env.VAPID_PRIVATE_KEY);
+  let goneDevice: string | null = null;
+  try {
+    goneDevice = gone?.payload_json ? ((JSON.parse(gone.payload_json) as { device?: string | null }).device ?? null) : null;
+  } catch {
+    /* keep null */
+  }
   return json({
     cron_last_run: m.get("cron_last_run") ?? null,
     push: {
-      configured: !!(repo.env.VAPID_PUBLIC_KEY && repo.env.VAPID_PRIVATE_KEY),
+      configured,
+      // Only checked when both halves are set: a wrong pair is the one failure no device can fix.
+      keys_match: configured ? await vapidKeysMatch({ publicKey: repo.env.VAPID_PUBLIC_KEY, privateKey: repo.env.VAPID_PRIVATE_KEY! }) : null,
       devices: devices?.n ?? 0,
+      failing: failing ? { device: failing.device_label, error: failing.last_error } : null,
+      removed: gone ? { device: goneDevice, at: gone.at } : null,
+      tz: m.get("tz") ?? null,
       last_delivered_at: lastPush?.at ?? null,
       failed_7d: pushFailed?.n ?? 0,
     },

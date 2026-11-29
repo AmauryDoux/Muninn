@@ -25,7 +25,8 @@ export interface ReminderSettings {
 export const DEFAULT_REMINDER_SETTINGS: Omit<ReminderSettings, "tz"> = {
   quietStart: "22:00",
   quietEnd: "07:00",
-  dailyCap: 3,
+  // Brief, reminders, the daily suggestion and the weekly review share it. Calendar heads-ups don't count.
+  dailyCap: 5,
   startHour: "09:00",
   eveningHour: "19:00",
   briefTime: "07:00",

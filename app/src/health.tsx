@@ -6,7 +6,16 @@ import { ago } from "./fmt";
 
 interface HealthResp {
   cron_last_run: string | null;
-  push: { configured: boolean; devices: number; last_delivered_at: string | null; failed_7d: number };
+  push: {
+    configured: boolean;
+    keys_match?: boolean | null;
+    devices: number;
+    last_delivered_at: string | null;
+    failed_7d: number;
+    failing?: { device: string | null; error: string | null } | null;
+    removed?: { device: string | null; at: string } | null;
+    tz?: string | null;
+  };
   ai: { spent_month_usd: number; budget_usd: number; errors_7d: number };
   search: { vectorize: boolean; items_without_vector: number };
   backup: { configured: boolean; last_at: string | null };
@@ -22,11 +31,22 @@ export function healthRows(h: HealthResp, now = Date.now()): [string, string, To
     ["Background jobs", h.cron_last_run ? `ran ${ago(h.cron_last_run)}` : "never ran", cronAge < 15 * 60_000 ? "ok" : cronAge < 3600_000 ? "warn" : "bad"],
     [
       "Notifications",
-      !push.configured ? "not set up on the server" : !push.devices ? "no device" : push.last_delivered_at ? `delivered ${ago(push.last_delivered_at)}` : "none delivered yet",
-      !push.configured || !push.devices || push.failed_7d ? "warn" : "ok",
+      !push.configured
+        ? "not set up on the server (VAPID_PRIVATE_KEY secret missing)"
+        : push.keys_match === false
+          ? "server push keys don't match"
+          : !push.devices
+            ? "no device: turn them on above"
+            : push.last_delivered_at
+              ? `delivered ${ago(push.last_delivered_at)}`
+              : "none delivered yet",
+      !push.configured || push.keys_match === false ? "bad" : !push.devices || push.failed_7d || push.failing ? "warn" : "ok",
     ],
   ];
+  if (push.failing) rows.push([`Failing: ${push.failing.device ?? "device"}`, push.failing.error ?? "unknown error", "warn"]);
+  if (push.removed) rows.push(["Device removed", `${push.removed.device ?? "A device"} stopped accepting notifications ${ago(push.removed.at)}`, "warn"]);
   if (push.failed_7d) rows.push(["Undelivered pushes (7 days)", String(push.failed_7d), "warn"]);
+  if (push.tz === null) rows.push(["Time zone", "not set: reminders use UTC", "warn"]);
   const spent = h.ai.spent_month_usd;
   rows.push(["AI this month", `${usd(spent)} of ${usd(h.ai.budget_usd)}`, spent >= h.ai.budget_usd ? "bad" : spent > 0.8 * h.ai.budget_usd ? "warn" : "ok"]);
   rows.push(["AI errors (7 days)", String(h.ai.errors_7d), h.ai.errors_7d ? "warn" : "ok"]);

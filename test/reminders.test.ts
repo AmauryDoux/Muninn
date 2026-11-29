@@ -61,7 +61,7 @@ describe("planPush", () => {
     expect(p).toMatchObject({ pushes: 0, held: "quiet_hours" });
   });
   it("respects the daily cap", () => {
-    const p = planPush({ due, now: at(23, 12), s: S, pushesSentToday: 3, briefSentToday: true, briefHasContent: true });
+    const p = planPush({ due, now: at(23, 12), s: S, pushesSentToday: S.dailyCap, briefSentToday: true, briefHasContent: true });
     expect(p).toMatchObject({ pushes: 0, held: "daily_cap" });
   });
   it("sends the brief at brief time and folds reminders in", () => {
