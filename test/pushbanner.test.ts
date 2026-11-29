@@ -18,3 +18,12 @@ describe("Today's notification banner", () => {
     expect(bannerFor({ kind: "off" }, "keys-mismatch")?.action).toBeNull();
   });
 });
+
+describe("switched off on purpose", () => {
+  it("is not reported as a problem", () => {
+    expect(bannerFor({ kind: "off" }, null, true)).toBeNull();
+    expect(bannerFor({ kind: "lost" }, null, true)).toBeNull();
+    expect(bannerFor({ kind: "needs-install" }, null, true)).not.toBeNull();
+    expect(bannerFor({ kind: "on" }, "no-private-key", true)).not.toBeNull();
+  });
+});

@@ -1,5 +1,11 @@
 # Progress and decisions
 
+## 2026-11-29: notifications as one switch
+
+- **Asked by the user:** "an on or off switch just like every app" instead of subscribing. Settings → Notifications is now one switch per device. On: asks the phone's permission (unavoidable, once), subscribes, saves, sends a test. Off: unsubscribes and remembers it (localStorage), so nothing turns it back on by itself.
+- **Self-healing on launch:** when notifications were allowed here and not switched off, but the subscription was dropped (Apple 410, push key changed, server removed it), the app makes a new one without asking. The Today banner only shows what is left after that.
+- **Security trade-off:** subscribing still needs a fresh Face ID/password check, but only the first time per browser. That call sets `muninn_push`, an HttpOnly, Secure, SameSite=Strict cookie scoped to `/api/push` (random id + HMAC under DATA_KEY, 400 days). With it, the same browser may subscribe again without the check. A stolen session cookie alone still can't add a new browser.
+
 ## 2026-11-29: proactive notifications
 
 - **Why:** the user said Muninn sent no notifications and didn't act like an assistant. The push code worked, but (1) the app never told you when a phone wasn't subscribed, was subscribed with an old key, or had been dropped by Apple, so failures were silent; (2) only dated tasks were ever pushed: the brief was skipped on days with no task even with a birthday coming or meetings booked, suggestions (tips) were only visible in the app, and calendar events never notified.

@@ -279,3 +279,34 @@ describe("push diagnostics", () => {
     expect(s.settings).toMatchObject({ event_lead_min: "30", nudge_time: "17:45", tips_push: "0", daily_cap: "5" });
   });
 });
+
+describe("notification switch: device cookie", () => {
+  const sub = (cookie?: string) =>
+    new Request("https://m.test/api/push/subscribe", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Origin: "https://m.test", ...(cookie ? { Cookie: cookie } : {}) },
+      body: JSON.stringify({ endpoint: "https://web.push.apple.com/new", keys: { p256dh: toB64(device.ua.getPublicKey()), auth: toB64(device.auth) } }),
+    });
+
+  it("is handed out on the first subscribe and lets the same browser reconnect later", async () => {
+    const { subscribePush, trustedPushDevice } = await import("../worker/routes/misc");
+    const res = await subscribePush(repo, sub());
+    const set = res.headers.get("Set-Cookie")!;
+    expect(set).toMatch(/^muninn_push=[\w-]+\.[\w-]+; Path=\/api\/push; HttpOnly; Secure; SameSite=Strict; Max-Age=\d+$/);
+    const cookie = set.split(";")[0];
+    expect(await trustedPushDevice(repo, sub(cookie))).toBe(true);
+    // Already trusted: no new cookie.
+    expect((await subscribePush(repo, sub(cookie))).headers.get("Set-Cookie")).toBeNull();
+  });
+
+  it("can't be forged or carried to another installation", async () => {
+    const { subscribePush, trustedPushDevice } = await import("../worker/routes/misc");
+    const cookie = (await subscribePush(repo, sub())).headers.get("Set-Cookie")!.split(";")[0];
+    const [id, mac] = cookie.slice("muninn_push=".length).split(".");
+    expect(await trustedPushDevice(repo, sub(`muninn_push=${id}x.${mac}`))).toBe(false);
+    expect(await trustedPushDevice(repo, sub("muninn_push=garbage"))).toBe(false);
+    expect(await trustedPushDevice(repo, sub())).toBe(false);
+    const other = new Repo(env, await Cipher.fromSecret(toB64(crypto.getRandomValues(new Uint8Array(32)))), TZ);
+    expect(await trustedPushDevice(other, sub(cookie))).toBe(false);
+  });
+});

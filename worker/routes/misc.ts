@@ -7,6 +7,8 @@ import { addDays, civilOf, civilToIso, inQuietHours, isValidTimeZone, startOfLoc
 import { HttpError, json, readJson, str } from "../lib/http";
 import { USER_SETTING_KEYS, getSettingsMap, setSetting } from "../lib/settings";
 import { ulid } from "../lib/ulid";
+import { toB64url } from "../lib/b64";
+import { readCookie } from "../auth";
 import { isAllowedPushEndpoint, sendPush, vapidKeysMatch } from "../lib/webpush";
 import { DEFAULT_NUDGE_SETTINGS, EVENT_LEADS, pushErrorText } from "../core/nudges";
 import type { ItemRow, Repo } from "../repo";
@@ -16,7 +18,29 @@ import { currentTips } from "../advice";
 
 // ---- push ----
 
+/**
+ * HttpOnly cookie set when a browser turns notifications on after a fresh sign-in check. It lets that same browser
+ * turn them back on later (Apple dropped the subscription, the push key changed, the user flipped the switch) without
+ * another Face ID prompt. A stolen session cookie alone can't add a new browser: it would need this cookie too, which
+ * only that browser holds. Value: random id + HMAC under DATA_KEY.
+ */
+export const PUSH_DEVICE_COOKIE = "muninn_push";
+const PUSH_DEVICE_MAX_AGE = 400 * 86400; // the longest browsers keep a cookie
+
+export async function trustedPushDevice(repo: Repo, req: Request): Promise<boolean> {
+  const v = readCookie(req, PUSH_DEVICE_COOKIE);
+  const m = v ? /^([A-Za-z0-9_-]{16,64})\.([A-Za-z0-9_-]{16,128})$/.exec(v) : null;
+  return !!m && (await repo.cipher.macVerify(`push-device:${m[1]}`, m[2]));
+}
+
+async function pushDeviceCookie(repo: Repo): Promise<string> {
+  const id = toB64url(crypto.getRandomValues(new Uint8Array(18)));
+  const mac = await repo.cipher.mac(`push-device:${id}`);
+  return `${PUSH_DEVICE_COOKIE}=${id}.${mac}; Path=/api/push; HttpOnly; Secure; SameSite=Strict; Max-Age=${PUSH_DEVICE_MAX_AGE}`;
+}
+
 export async function subscribePush(repo: Repo, req: Request): Promise<Response> {
+  const trusted = await trustedPushDevice(repo, req);
   const b = await readJson<{ endpoint?: unknown; keys?: { p256dh?: unknown; auth?: unknown }; device_label?: unknown }>(req);
   const endpoint = str(b.endpoint, "endpoint", 1000);
   if (!isAllowedPushEndpoint(endpoint)) throw new HttpError(400, "unsupported_push_service");
@@ -31,7 +55,8 @@ export async function subscribePush(repo: Repo, req: Request): Promise<Response>
     )
     .bind(ulid(), endpoint, p256dh, auth, label, new Date().toISOString())
     .run();
-  return json({ ok: true });
+  // Hand out the device cookie once (the caller passed the fresh check); keep an existing one.
+  return json({ ok: true }, 200, trusted ? {} : { "Set-Cookie": await pushDeviceCookie(repo) });
 }
 
 export async function unsubscribePush(repo: Repo, req: Request): Promise<Response> {

@@ -50,10 +50,47 @@ export function deviceLabel(): string {
   return isIos() ? "iPhone" : /Android/.test(navigator.userAgent) ? "Android" : "Computer";
 }
 
-/**
- * Ask for permission, (re)subscribe and send a test. A subscription made with an old server key is replaced: push
- * services refuse every message signed with the new key. Returns a sentence for the user.
- */
+const OFF_KEY = "muninn:push-off";
+
+/** The user switched notifications off on this device: don't turn them back on by ourselves. */
+export function userTurnedOff(): boolean {
+  try {
+    return localStorage.getItem(OFF_KEY) === "1";
+  } catch {
+    return false;
+  }
+}
+
+function rememberOff(off: boolean) {
+  try {
+    if (off) localStorage.setItem(OFF_KEY, "1");
+    else localStorage.removeItem(OFF_KEY);
+  } catch {
+    /* private mode */
+  }
+}
+
+/** Forget a subscription on the server and in the browser. */
+async function dropSubscription(sub: PushSubscription): Promise<void> {
+  await api("/api/push/unsubscribe", { body: { endpoint: sub.endpoint } }, true).catch(() => {});
+  await sub.unsubscribe().catch(() => {});
+}
+
+/** Subscribe (replacing one made with an old server key, or any when `renew`) and save it on the server. */
+async function subscribe(vapid: string, quiet: boolean, renew = false): Promise<void> {
+  const reg = await navigator.serviceWorker.ready;
+  let sub = await reg.pushManager.getSubscription();
+  if (sub && (renew || !sameKey(sub, vapid))) {
+    await dropSubscription(sub);
+    sub = null;
+  }
+  sub ??= await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: b64urlToBytes(vapid) });
+  // Quiet: never pop the Face ID prompt on launch. A browser that turned notifications on before has a device cookie
+  // and needs none; one that hasn't is left for the switch.
+  await api("/api/push/subscribe", { body: { ...sub.toJSON(), device_label: deviceLabel() } }, quiet);
+}
+
+/** The switch, turned on: ask permission once, subscribe, send a test. Returns a sentence for the user. */
 export async function enablePush(vapid: string | null): Promise<{ ok: boolean; message: string }> {
   if (!supported()) {
     return {
@@ -64,15 +101,36 @@ export async function enablePush(vapid: string | null): Promise<{ ok: boolean; m
   if (!vapid) return { ok: false, message: "Notifications are not set up on the server yet (the push key is missing)." };
   const perm = await Notification.requestPermission();
   if (perm !== "granted") return { ok: false, message: "Notifications are blocked. On iPhone: Settings, Notifications, Muninn, Allow Notifications." };
-  const reg = await navigator.serviceWorker.ready;
-  let sub = await reg.pushManager.getSubscription();
-  if (sub && !sameKey(sub, vapid)) {
-    await sub.unsubscribe().catch(() => {});
-    sub = null;
-  }
-  sub ??= await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: b64urlToBytes(vapid) });
-  await api("/api/push/subscribe", { body: { ...sub.toJSON(), device_label: deviceLabel() } });
+  await subscribe(vapid, false);
+  rememberOff(false);
   const r = await api<{ sent: number; errors?: string[] }>("/api/push/test", { method: "POST", body: {} });
   if (r.sent) return { ok: true, message: "Notifications are on. A test notification is on its way." };
-  return { ok: false, message: `Subscribed, but the test did not arrive. ${r.errors?.[0] ?? "The server could not send it."}` };
+  return { ok: false, message: `Notifications are on, but the test did not arrive. ${r.errors?.[0] ?? "The server could not send it."}` };
+}
+
+/** The switch, turned off: stop this device getting pushes, and remember it so launch doesn't turn them back on. */
+export async function disablePush(): Promise<void> {
+  rememberOff(true);
+  if (!supported()) return;
+  const sub = await (await navigator.serviceWorker.ready).pushManager.getSubscription();
+  if (sub) await dropSubscription(sub);
+}
+
+/**
+ * On launch: if notifications were allowed here and not switched off, but the subscription is gone (Apple dropped
+ * it, the push key changed, the server removed it), make a new one without asking anything. Returns the state after.
+ */
+export async function healPush(vapid: string | null): Promise<PushState> {
+  const state = await devicePushState(vapid);
+  const broken = state.kind === "lost" || state.kind === "failing" || (state.kind === "off" && Notification.permission === "granted");
+  if (!broken || !vapid || userTurnedOff()) return state;
+  // A failing subscription is only replaced when the error says the key or the subscription is the problem.
+  if (state.kind === "failing" && !/turn (notifications|them) on again/.test(state.error)) return state;
+  try {
+    // Failing: the push service rejects this subscription, so make a new one. Lost or off: save it (again).
+    await subscribe(vapid, true, state.kind === "failing");
+    return await devicePushState(vapid);
+  } catch {
+    return state;
+  }
 }
