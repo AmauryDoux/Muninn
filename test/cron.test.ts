@@ -39,6 +39,9 @@ const post = (body: unknown) => new Request("https://m.test/api/x", { method: "P
 
 describe("cron over a full Sunday", () => {
   it("runs every job without errors and produces triggers, tips and weather", async () => {
+    // Set up as of that Sunday morning: triggers are scheduled from the real clock, so a later run date would put
+    // Emma's reminder after the simulated day and the test would start failing on its own.
+    vi.useFakeTimers({ toFake: ["Date"], now: new Date("2026-11-29T06:00:00Z") });
     const emma = await repo.createPerson("Emma", "daughter", ["daughter"]);
     await addFactSmart(repo, { subjectType: "person", subjectId: emma.id, key: "birthday", value: "--12-08", source: "told" }, TZ);
     await createLifeItem(repo, post({ subtype: "gift_idea", title: "Blue Lego set", for_person_id: emma.id }), TZ);
@@ -46,6 +49,7 @@ describe("cron over a full Sunday", () => {
     await createLifeItem(repo, post({ subtype: "idea", title: "Blog post on AD" }), TZ);
     await createLifeItem(repo, post({ subtype: "debt", title: "Lent Mike", attrs: { direction: "they_owe_me", amount: "$40", since: "2026-09-01" } }), TZ);
 
+    vi.useRealTimers();
     // Sunday 2026-11-29 in Chicago, every 5 minutes.
     const start = Date.parse("2026-11-29T06:00:00Z");
     for (let t = start; t < start + 24 * 3600e3; t += 5 * 60e3) await runScheduled(env, new Date(t));

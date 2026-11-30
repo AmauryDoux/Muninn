@@ -9,6 +9,7 @@ import { USER_SETTING_KEYS, getSettingsMap, setSetting } from "../lib/settings";
 import { ulid } from "../lib/ulid";
 import { toB64url } from "../lib/b64";
 import { readCookie, requireFresh, type Session } from "../auth";
+import { keepsNotice, recordNotice, unreadCount } from "../inbox";
 import { isAllowedPushEndpoint, sendPush, vapidKeysMatch } from "../lib/webpush";
 import { DEFAULT_NUDGE_SETTINGS, EVENT_LEADS, pushErrorText } from "../core/nudges";
 import type { ItemRow, Repo } from "../repo";
@@ -115,6 +116,10 @@ export async function pushToDevices(repo: Repo, payload: PushPayload, now = new 
     .all<{ id: string; endpoint: string; p256dh: string; auth: string; device_label: string | null }>();
   const iso = now.toISOString();
   const out: PushOutcome = { delivered: 0, failures: [] };
+  if (!results.length) return out;
+  // The Home Screen badge counts unread notifications, this one included, and the app clears it once they're seen.
+  const kept = keepsNotice(payload.tag);
+  if (kept) payload = { ...payload, badge: (await unreadCount(repo)) + 1 };
   for (const s of results) {
     let status = 0;
     try {
@@ -146,6 +151,13 @@ export async function pushToDevices(repo: Repo, payload: PushPayload, now = new 
       .prepare("UPDATE push_subscriptions SET last_error = ?, last_error_at = ?, fail_count = fail_count + 1 WHERE id = ?")
       .bind(error, iso, s.id)
       .run();
+  }
+  if (kept && out.delivered > 0) {
+    try {
+      await recordNotice(repo, payload, now);
+    } catch (e) {
+      console.warn("inbox record failed", e instanceof Error ? e.message : e);
+    }
   }
   return out;
 }
