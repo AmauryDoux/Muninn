@@ -489,6 +489,20 @@ ol.steps {
 .gc-h { margin: 18px 0 6px; }
 .gc-account { border-top: 1px solid var(--stroke); padding-top: 8px; margin-top: 8px; }
 
+/* What's new (notification list) and the bell in the top bar. */
+.bell { position: relative; }
+.bell .count { position: absolute; top: 4px; right: 2px; min-width: 18px; height: 18px; padding: 0 5px; border-radius: 9px; background: var(--bad); color: #fff; font-size: 11px; font-weight: 700; line-height: 18px; text-align: center; }
+.inbox { list-style: none; margin: 0; padding: 0; }
+.inbox li + li { border-top: 1px solid var(--stroke); }
+.inbox-row { display: flex; gap: 10px; align-items: flex-start; width: 100%; text-align: left; background: none; border: 0; padding: 14px 16px; color: inherit; font: inherit; }
+.inbox-row:active { background: var(--surface-2); }
+.inbox-row .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--accent); margin-top: 7px; flex: 0 0 auto; }
+.inbox-row:not(.unread) { padding-left: 34px; }
+.inbox-text { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.inbox-title { font-weight: 600; }
+.inbox-row.unread .inbox-title { font-weight: 700; }
+.inbox-body { white-space: pre-line; color: var(--muted); font-size: 14px; }
+
 /* Conversation: one ongoing chat above the composer. Plain text bubbles; action cards under the reply. */
 .composer-panel.chat { gap: 10px; }
 .chat .panel-bar { justify-content: space-between; gap: 8px; }

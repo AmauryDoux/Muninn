@@ -1,5 +1,10 @@
 # Progress and decisions
 
+## 2026-11-30: "What's new" behind the badge
+
+- **Asked by the user:** the icon badge appeared, but nothing in the app said what was new. Now every notification that reaches a device is kept for 30 days as an `events` row of type `notice` (title, body and link encrypted, no migration). A bell in the top bar shows the unread count and opens "What's new", newest first. Tapping one opens its item or tab.
+- **Badge = unread notifications** (it used to be today's plus overdue items, which had no visible counterpart). `pushToDevices` sets it on each push (unread + 1). Opening the list stores one watermark (`inbox_seen_at`) and clears the badge. Test pushes aren't kept. Stored links are same-origin paths only.
+
 ## 2026-11-30: a real conversation
 
 - **Asked by the user:** talk to Muninn like an assistant, with memory, instead of each line being a separate task, and have that make the whole app smarter. Cost accepted: about $1 to 3 a month. **Chosen by the user:** the box at the bottom becomes the chat (not a separate tab).
