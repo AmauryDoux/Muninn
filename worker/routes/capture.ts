@@ -87,6 +87,11 @@ export interface CaptureOptions {
    * question. Unlike captureOnly, it may still add to a matching open item.
    */
   saveOnly?: boolean;
+  /**
+   * Only add: never change an existing open item. For saves the user confirmed after the assistant read text written
+   * by other people (calendar events): the card says "Save: ...", so that is all the tap may do.
+   */
+  addOnly?: boolean;
 }
 
 export async function handleCapture(repo: Repo, req: Request, tz: string, opts: CaptureOptions = {}): Promise<Response> {
@@ -131,7 +136,7 @@ export async function captureNote(repo: Repo, { text, source, clientId, captured
     console.warn("embed failed", e instanceof Error ? e.message : e);
   }
   // A capture-only key (Shortcuts) may only add, never change an existing item.
-  const related = opts.captureOnly ? [] : await relatedOpenItems(repo, text, vec);
+  const related = opts.captureOnly || opts.addOnly ? [] : await relatedOpenItems(repo, text, vec);
   const refs = new Map(related.map((r, i) => [String(i + 1), r]));
   try {
     ({ out, model } = await parseNote(repo.env, text, {
@@ -217,18 +222,27 @@ export async function captureNote(repo: Repo, { text, source, clientId, captured
   const thing = cap.thing?.name ? await resolveThing(repo, await things(repo), cap.thing.name, cap.thing.kind) : null;
   const itemId = updated ? target!.row.id : await insertItem(repo, { captureId, cap, text, now, tz, people, thing });
 
-  // Told facts: about a person, the user, or the thing ("spare key is in the blue drawer").
+  // Told facts: about a person, the user, or the thing ("spare key is in the blue drawer"). Each new fact and the ones
+  // it replaced are returned (ids only), so an undo from the conversation can put the old values back.
+  const factChanges: { id: string; prev: string[] }[] = [];
+  const addFact = async (f: Parameters<typeof addFactSmart>[1]) => {
+    const { results: prev } = await repo.db
+      .prepare("SELECT id FROM facts WHERE subject_type = ? AND subject_id IS ? AND key = ? AND active = 1")
+      .bind(f.subjectType, f.subjectId, f.key)
+      .all<{ id: string }>();
+    factChanges.push({ id: await addFactSmart(repo, f, tz), prev: prev.map((p) => p.id) });
+  };
   for (const f of cap.facts.slice(0, 6)) {
     const key = f.key.toLowerCase().replace(/[^a-z0-9_]/g, "_").slice(0, 60);
     if (!key || !f.value) continue;
     const value = f.value.slice(0, 500);
     if (f.about_thing && thing) {
-      await addFactSmart(repo, { subjectType: "thing", subjectId: thing.id, key, value, source: "told" }, tz);
+      await addFact({ subjectType: "thing", subjectId: thing.id, key, value, source: "told" });
       if (["location", "size", "model", "filter_size"].includes(key)) await updateThingAttrs(repo, thing.id, { [key]: value });
       continue;
     }
     const subj = f.subject ? await resolveMention(repo, people, f.subject, true) : null;
-    await addFactSmart(repo, { subjectType: subj ? "person" : "me", subjectId: subj?.id ?? null, key, value, source: "told" }, tz);
+    await addFact({ subjectType: subj ? "person" : "me", subjectId: subj?.id ?? null, key, value, source: "told" });
   }
 
   // Ask once: the first missing fact the profile really lacks.
@@ -297,6 +311,7 @@ export async function captureNote(repo: Repo, { text, source, clientId, captured
     ai_error: aiError,
     capture_id: captureId,
     updated,
+    fact_changes: factChanges,
   };
 }
 
