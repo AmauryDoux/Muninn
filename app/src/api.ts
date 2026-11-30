@@ -117,6 +117,40 @@ export type CaptureResult =
     }
   | { type: "answer"; answer: string; items: Item[]; disclaimer?: string | null; advice?: boolean; because?: Because[]; ai_error?: string | null };
 
+// ---- the conversation ----
+
+export interface ChatAction {
+  id: string;
+  tool: "save_note" | "update_item" | "remember";
+  status: "pending" | "done" | "undone" | "dismissed" | "failed";
+  label: string;
+  reason?: string;
+  item?: Item | null;
+  also?: Item[];
+  question?: GapQuestion | null;
+  updated?: { item_id: string; done: boolean } | null;
+  capture_id?: string | null;
+  error?: string;
+}
+export interface ChatMeta {
+  actions: ChatAction[];
+  because: Because[];
+  disclaimer: string | null;
+  items: Item[];
+  ai_error?: string | null;
+}
+export interface ChatMessage {
+  id: string;
+  role: "user" | "assistant";
+  text: string;
+  created_at: string;
+  meta: ChatMeta | null;
+}
+
+export function sendChat(text: string): Promise<{ user: ChatMessage; reply: ChatMessage; duplicate?: boolean }> {
+  return api("/api/chat", { body: { text, client_id: crypto.randomUUID() } });
+}
+
 // ---- offline capture queue (local storage is only a cache; the server is the source of truth) ----
 
 const QUEUE = "muninn.queue.v1";

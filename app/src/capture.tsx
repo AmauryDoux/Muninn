@@ -1,9 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { api, capture, type Because, type CaptureResult, type GapQuestion, type Item, type Person } from "./api";
+import { api, capture, isRetryable, sendChat, type ChatAction, type ChatMessage, type Item, type Person } from "./api";
 import { errText } from "./auth";
 import { localDate, when } from "./fmt";
 import { Icon } from "./icons";
-import { Disclaimer, PersonInput, haptic, peopleChanged } from "./ui";
+import { Disclaimer, PersonInput, haptic } from "./ui";
 
 type SR = {
   lang: string;
@@ -25,25 +25,48 @@ function grow(el: HTMLTextAreaElement) {
   el.style.height = `${Math.min(140, el.scrollHeight)}px`;
 }
 
-/** One box for both telling and asking. */
-export function CaptureBox({ people, onCaptured }: { people: Person[]; onCaptured: () => void }) {
+/**
+ * The conversation with Muninn. The box at the bottom sends each message into one ongoing chat; the conversation opens
+ * above it. Saves, changes and memories show as cards in the reply, with Undo, or with Confirm when the assistant had
+ * just read calendar text written by someone else.
+ */
+export function CaptureBox({ onCaptured }: { onCaptured: () => void }) {
   const [text, setText] = useState("");
   const [busy, setBusy] = useState(false);
   const [listening, setListening] = useState<"" | "speech" | "record">("");
-  const [result, setResult] = useState<CaptureResult | { type: "queued" } | null>(null);
+  const [open, setOpen] = useState(false);
+  const [msgs, setMsgs] = useState<ChatMessage[] | null>(null);
+  const [more, setMore] = useState(false);
+  const [notice, setNotice] = useState("");
   const [err, setErr] = useState("");
   const [source, setSource] = useState<"text" | "voice">("text");
   const rec = useRef<{ stop: () => void } | null>(null);
   const panel = useRef<HTMLDivElement | null>(null);
   const form = useRef<HTMLFormElement | null>(null);
   const area = useRef<HTMLTextAreaElement | null>(null);
+  const end = useRef<HTMLDivElement | null>(null);
   const close = useCallback(() => {
-    setResult(null);
+    setOpen(false);
+    setNotice("");
     setErr("");
   }, []);
-  const open = !!(result || err);
 
-  // The result sheet sits just above the composer, whatever height the composer has grown to.
+  const load = useCallback(async () => {
+    try {
+      const r = await api<{ messages: ChatMessage[]; more: boolean }>("/api/chat?limit=40");
+      setMsgs(r.messages);
+      setMore(r.more);
+    } catch (e) {
+      setErr(errText(e));
+    }
+  }, []);
+
+  const show = useCallback(() => {
+    setOpen(true);
+    if (msgs === null) void load();
+  }, [msgs, load]);
+
+  // The sheet sits just above the composer, whatever height the composer has grown to.
   useEffect(() => {
     const f = form.current;
     if (!f || typeof ResizeObserver === "undefined") return;
@@ -51,6 +74,11 @@ export function CaptureBox({ people, onCaptured }: { people: Person[]; onCapture
     ro.observe(f);
     return () => ro.disconnect();
   }, []);
+
+  // Newest message in view.
+  useEffect(() => {
+    if (open) end.current?.scrollIntoView({ block: "end" });
+  }, [open, msgs, busy]);
 
   // Dismiss: a tap anywhere outside the sheet and the composer, or Escape. The tap still reaches what it was on.
   useEffect(() => {
@@ -75,23 +103,63 @@ export function CaptureBox({ people, onCaptured }: { people: Person[]; onCapture
 
   async function submit(t = text, src = source) {
     const v = t.trim();
-    if (!v) return;
+    if (!v || busy) return;
     haptic();
+    show();
     setBusy(true);
     setErr("");
+    setNotice("");
+    const local: ChatMessage = { id: `local-${Date.now()}`, role: "user", text: v, created_at: new Date().toISOString(), meta: null };
+    setMsgs((m) => [...(m ?? []), local]);
+    setText("");
+    if (area.current) area.current.style.height = "";
+    setSource("text");
     try {
-      const r = await capture(v, src);
-      setResult(r);
-      setText("");
-      if (area.current) area.current.style.height = "";
-      setSource("text");
-      if (r.type === "capture") onCaptured();
+      const r = await sendChat(v);
+      setMsgs((m) => [...(m ?? []).filter((x) => x.id !== local.id), r.user, r.reply]);
+      if (r.reply.meta?.actions.some((a) => a.status === "done")) onCaptured();
     } catch (e) {
-      setErr(errText(e));
+      setMsgs((m) => (m ?? []).filter((x) => x.id !== local.id));
+      if (isRetryable(e)) {
+        // Offline or the server is struggling: keep it as a note on this phone, sent by itself later.
+        const q = await capture(v, src);
+        if (q.type === "queued") setNotice(`Couldn't reach Muninn. "${v.length > 60 ? `${v.slice(0, 60)}…` : v}" is saved on this phone and goes in as a note when you're back online.`);
+        else {
+          setNotice("Saved as a note.");
+          onCaptured();
+        }
+      } else {
+        setErr(errText(e));
+        setText(v);
+      }
     } finally {
       setBusy(false);
     }
   }
+
+  async function olderMessages() {
+    if (!msgs?.length) return;
+    try {
+      const r = await api<{ messages: ChatMessage[]; more: boolean }>(`/api/chat?limit=40&before=${encodeURIComponent(msgs[0].id)}`);
+      setMsgs([...r.messages, ...msgs]);
+      setMore(r.more);
+    } catch (e) {
+      setErr(errText(e));
+    }
+  }
+
+  async function startOver() {
+    try {
+      await api("/api/chat", { method: "DELETE" });
+      setMsgs([]);
+      setMore(false);
+    } catch (e) {
+      setErr(errText(e));
+    }
+  }
+
+  const replaceAction = (msgId: string, a: ChatAction) =>
+    setMsgs((m) => (m ?? []).map((x) => (x.id === msgId && x.meta ? { ...x, meta: { ...x.meta, actions: x.meta.actions.map((y) => (y.id === a.id ? { ...y, ...a } : y)) } } : x)));
 
   async function recordAudio() {
     // Fallback: record, then transcribe with Whisper on the Worker.
@@ -167,8 +235,11 @@ export function CaptureBox({ people, onCaptured }: { people: Person[]; onCapture
     <>
       {open && (
         <div
-          className="composer-panel"
+          className="composer-panel chat"
           ref={panel}
+          role="log"
+          aria-live="polite"
+          aria-label="Conversation with Muninn"
           onTouchStart={(e) => (swipe.current = { y: e.touches[0].clientY, top: panel.current?.scrollTop ?? 0 })}
           onTouchEnd={(e) => {
             const s = swipe.current;
@@ -178,67 +249,35 @@ export function CaptureBox({ people, onCaptured }: { people: Person[]; onCapture
         >
           <div className="panel-bar">
             <span className="grabber" />
+            {!!msgs?.length && (
+              <button type="button" className="btn ghost small" onClick={startOver} disabled={busy}>
+                New conversation
+              </button>
+            )}
             <button type="button" className="iconbtn" aria-label="Close" onClick={close}>
               <Icon name="x" size={18} />
             </button>
           </div>
-          {err && (
-            <div className="card">
-              <p className="error">{err}</p>
+          {more && (
+            <button type="button" className="btn ghost small" onClick={olderMessages}>
+              Earlier messages
+            </button>
+          )}
+          {msgs === null && !err && <p className="muted small center">Loading…</p>}
+          {msgs?.length === 0 && !busy && <p className="muted small center">Tell me something to remember, or ask me anything about your life.</p>}
+          {msgs?.map((m) => (
+            <Bubble key={m.id} m={m} onAction={(a) => replaceAction(m.id, a)} onChanged={onCaptured} onNavigate={close} />
+          ))}
+          {busy && (
+            <div className="bubble them typing" aria-label="Muninn is thinking">
+              <span />
+              <span />
+              <span />
             </div>
           )}
-          {result?.type === "queued" && (
-            <div className="card">
-              <p className="muted">Couldn't reach Muninn. Saved on this phone; it sends by itself later.</p>
-              <button className="btn ghost" onClick={() => setResult(null)}>
-                OK
-              </button>
-            </div>
-          )}
-          {result?.type === "capture" && result.ai_error && (
-            <p className="ai-error small" role="alert">
-              The AI could not read this ({result.ai_error}), so it was saved as a plain note. Check Settings → AI usage.
-            </p>
-          )}
-          {result?.type === "capture" && result.updated && result.capture_id && (
-            <UpdatedCard
-              key={`u-${result.capture_id}`}
-              item={result.item}
-              captureId={result.capture_id}
-              done={result.updated.done}
-              onDone={close}
-              onNewItem={(item) => {
-                setResult({ type: "capture", item, also: [], question: null });
-                onCaptured();
-              }}
-              onChanged={onCaptured}
-            />
-          )}
-          {result?.type === "capture" && !result.updated && (
-            <ConfirmCard key={result.item.id} item={result.item} question={result.question} people={people} onDone={close} onChanged={onCaptured} />
-          )}
-          {result?.type === "capture" && !!result.also?.length && (
-            <div className="card">
-              <p className="small">
-                Also added:{" "}
-                {result.also.map((i, n) => (
-                  <span key={i.id}>
-                    {n > 0 && ", "}
-                    <a href={`#/item/${i.id}`}>{i.title}</a>
-                    {when(i) ? ` (${when(i)})` : ""}
-                  </span>
-                ))}
-              </p>
-            </div>
-          )}
-          {result?.type === "answer" && result.ai_error && (
-            <p className="ai-error small" role="alert">
-              The AI call failed ({result.ai_error}). Check Settings → AI usage.
-            </p>
-          )}
-          {result?.type === "answer" && (
-            <Answer answer={result.answer} disclaimer={result.disclaimer ?? null} because={result.because ?? []} items={result.items} onClose={close} />
-          )}
+          {notice && <p className="muted small">{notice}</p>}
+          {err && <p className="error">{err}</p>}
+          <div ref={end} />
         </div>
       )}
       <form
@@ -255,6 +294,7 @@ export function CaptureBox({ people, onCaptured }: { people: Person[]; onCapture
         <textarea
           ref={area}
           value={text}
+          onFocus={show}
           onChange={(e) => {
             setText(e.target.value);
             setSource("text");
@@ -266,11 +306,11 @@ export function CaptureBox({ people, onCaptured }: { people: Person[]; onCapture
               submit();
             }
           }}
-          placeholder={listening ? "Listening…" : "Tell me, or ask…"}
+          placeholder={listening ? "Listening…" : "Talk to Muninn…"}
           rows={1}
           maxLength={2000}
           enterKeyHint="send"
-          aria-label="Tell or ask"
+          aria-label="Message Muninn"
         />
         <button className="roundbtn send" disabled={busy || !text.trim()} aria-label="Send">
           {busy ? <span className="spinner" /> : <Icon name="send" />}
@@ -280,37 +320,48 @@ export function CaptureBox({ people, onCaptured }: { people: Person[]; onCapture
   );
 }
 
-function Answer({ answer, disclaimer, because, items, onClose }: { answer: string; disclaimer: string | null; because: Because[]; items: Item[]; onClose: () => void }) {
+/** One message. The assistant's text is shown as plain text: never HTML or markdown, so nothing in it can load. */
+function Bubble({ m, onAction, onChanged, onNavigate }: { m: ChatMessage; onAction: (a: ChatAction) => void; onChanged: () => void; onNavigate: () => void }) {
   const [why, setWhy] = useState(false);
+  if (m.role === "user") return <div className="bubble me prewrap">{m.text}</div>;
+  const meta = m.meta;
   return (
-    <div className="card answer">
-      <p className="prewrap brief">{answer}</p>
-      {disclaimer && <Disclaimer text={disclaimer} />}
-      {because.length > 0 && (
-        <>
-          <button className="btn ghost small" onClick={() => setWhy(!why)} aria-expanded={why}>
-            {why ? "Hide reasons" : `Why? (${because.length})`}
-          </button>
-          {why && (
-            <ul className="because">
-              {because.map((b, i) => (
-                <li key={i}>
-                  <Icon name="known" size={14} />
-                  <span>Because: {b.text}</span>
-                </li>
-              ))}
-            </ul>
-          )}
-        </>
-      )}
-      {items.length > 0 && (
-        <ul className="list">
-          {items.map((i) => (
+    <div className="turn">
+      <div className="bubble them">
+        <p className="prewrap">{m.text}</p>
+        {meta?.disclaimer && <Disclaimer text={meta.disclaimer} />}
+        {!!meta?.because.length && (
+          <>
+            <button className="btn ghost small" onClick={() => setWhy(!why)} aria-expanded={why}>
+              {why ? "Hide reasons" : `Why? (${meta.because.length})`}
+            </button>
+            {why && (
+              <ul className="because">
+                {meta.because.map((b, i) => (
+                  <li key={i}>
+                    <Icon name="known" size={14} />
+                    <span>Because: {b.text}</span>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </>
+        )}
+        {meta?.ai_error && (
+          <p className="ai-error small" role="alert">
+            The AI call failed ({meta.ai_error}). Check Settings → AI usage.
+          </p>
+        )}
+      </div>
+      {meta?.actions.map((a) => <ActionCard key={a.id} a={a} onAction={onAction} onChanged={onChanged} onNavigate={onNavigate} />)}
+      {!!meta?.items.length && (
+        <ul className="list cited">
+          {meta.items.map((i) => (
             <li key={i.id} className="irow">
-              <a className="body" href={`#/item/${i.id}`} onClick={onClose}>
+              <a className="body" href={`#/item/${i.id}`} onClick={onNavigate}>
                 <span className="title">{i.title}</span>
                 <span className="meta">
-                  {i.status_line ? <span className={`tone-${i.status_line.tone}`}>{i.status_line.text}</span> : localDate(i.created_at)}
+                  {i.status_line ? <span className={`tone-${i.status_line.tone}`}>{i.status_line.text}</span> : (when(i) ?? localDate(i.created_at))}
                 </span>
               </a>
               <Icon name="chevronRight" className="chev" size={18} />
@@ -322,205 +373,101 @@ function Answer({ answer, disclaimer, because, items, onClose }: { answer: strin
   );
 }
 
-type Field = "title" | "for" | "by" | "when" | "place" | null;
-
-/** The confirmation line: one chip per field, tap to fix. Saves itself after 5 seconds of no interaction. */
-export const AUTO_DISMISS_MS = 6000;
-
-/** The note was added to an existing item: say which, and offer to make it a new item or undo. */
-function UpdatedCard({
-  item,
-  captureId,
-  done,
-  onDone,
-  onNewItem,
-  onChanged,
-}: {
-  item: Item;
-  captureId: string;
-  done: boolean;
-  onDone: () => void;
-  onNewItem: (item: Item) => void;
-  onChanged: () => void;
-}) {
+/** What the assistant did or wants to do: built by the server from what really happened, never the model's words. */
+function ActionCard({ a, onAction, onChanged, onNavigate }: { a: ChatAction; onAction: (a: ChatAction) => void; onChanged: () => void; onNavigate: () => void }) {
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState("");
-  const doneRef = useRef(onDone);
-  useEffect(() => {
-    doneRef.current = onDone;
-  }, [onDone]);
-  useEffect(() => {
-    if (busy || err) return;
-    // Longer than a plain save: this changed something that already existed.
-    const t = setTimeout(() => doneRef.current(), AUTO_DISMISS_MS * 2);
-    return () => clearTimeout(t);
-  }, [busy, err]);
-  async function revert(asNew: boolean) {
+  const [answer, setAnswer] = useState("");
+  const [answered, setAnswered] = useState(false);
+  async function op(name: "confirm" | "dismiss" | "undo") {
     setBusy(true);
+    setErr("");
     try {
-      const r = await api<{ item: Item }>(`/api/captures/${captureId}/revert-update`, { body: { as_new: asNew } });
-      onChanged();
-      if (asNew) onNewItem(r.item);
-      else onDone();
+      const r = await api<{ action: ChatAction }>(`/api/chat/actions/${a.id}`, { body: { op: name } });
+      onAction(r.action);
+      if (r.action.status === "done" || r.action.status === "undone") onChanged();
+      if (r.action.error) setErr(r.action.error);
     } catch (e) {
       setErr(errText(e));
+    } finally {
       setBusy(false);
     }
   }
-  return (
-    <div className="card confirm gold">
-      <p className="small muted">
-        <Icon name="check" size={14} className="tone-ok" /> {done ? "Marked done" : "Added to"}
-      </p>
-      <p>
-        <a href={`#/item/${item.id}`} onClick={onDone}>
-          <b>{item.title}</b>
-        </a>
-      </p>
-      <div className="row">
-        <button className="btn ghost small" disabled={busy} onClick={() => revert(true)}>
-          Make it a new item instead
-        </button>
-        <button className="btn ghost small" disabled={busy} onClick={() => revert(false)}>
-          Undo
-        </button>
-      </div>
-      {err && <p className="error">{err}</p>}
-    </div>
-  );
-}
-
-export function ConfirmCard({
-  item: initial,
-  question,
-  people,
-  onDone,
-  onChanged,
-}: {
-  item: Item;
-  question: GapQuestion | null;
-  people: Person[];
-  onDone: () => void;
-  onChanged: () => void;
-}) {
-  const [item, setItem] = useState(initial);
-  const [editing, setEditing] = useState<Field>(null);
-  const [touched, setTouched] = useState(!!question);
-  const [answer, setAnswer] = useState("");
-  const [err, setErr] = useState("");
-
-  // Goes away by itself after a few seconds, unless a chip is being edited or a question is waiting for an answer.
-  // (Before, any touch on the card stopped the timer for good, and the card could stay up forever.)
-  const doneRef = useRef(onDone);
-  useEffect(() => {
-    doneRef.current = onDone;
-  }, [onDone]);
-  useEffect(() => {
-    if (editing || question || err) return;
-    const t = setTimeout(() => doneRef.current(), AUTO_DISMISS_MS);
-    return () => clearTimeout(t);
-  }, [editing, question, err]);
-
-  async function patch(body: Record<string, unknown>) {
-    try {
-      const r = await api<{ item: Item }>(`/api/items/${item.id}`, { method: "PATCH", body });
-      setItem(r.item);
-      setEditing(null);
-      if ("for_person_name" in body || "requested_by_name" in body) peopleChanged();
-      onChanged();
-    } catch (e) {
-      setErr(errText(e));
-    }
-  }
-
   async function answerQuestion(e: React.FormEvent) {
     e.preventDefault();
-    if (!question || !answer.trim()) return;
+    const q = a.question;
+    if (!q || !answer.trim()) return;
     try {
-      await api("/api/facts", { body: { subject_type: question.subject_type, subject_id: question.subject_id, key: question.key, value: answer.trim(), source: "asked" } });
-      onDone();
-    } catch (e) {
-      setErr(errText(e));
+      await api("/api/facts", { body: { subject_type: q.subject_type, subject_id: q.subject_id, key: q.key, value: answer.trim(), source: "asked" } });
+      setAnswered(true);
+    } catch (x) {
+      setErr(errText(x));
     }
   }
-
-  const chip = (f: Field, label: string | null, placeholder: string) => (
-    <button
-      type="button"
-      className={label ? "chip" : "chip empty"}
-      onClick={() => {
-        setTouched(true);
-        setEditing(editing === f ? null : f);
-      }}
-    >
-      {label ?? placeholder}
-    </button>
-  );
-
+  const off = a.status === "undone" || a.status === "dismissed";
+  const icon = a.status === "pending" ? "info" : a.status === "failed" ? "x" : a.tool === "remember" ? "known" : "check";
   return (
-    <div className="card confirm gold">
-      <p className="small muted">
-        <Icon name="check" size={14} className="tone-ok" /> Saved
-      </p>
-      <div className="chips">
-        {chip("title", item.title, "title")}
-        {chip("for", item.for_person ? `for ${item.for_person.name}` : null, "+ for")}
-        {chip("by", item.requested_by ? `asked by ${item.requested_by.name}` : null, "+ asked by")}
-        {chip("when", when(item), "+ when")}
-        {chip("place", item.place_hint, "+ place")}
-        {item.subtype && <span className="pill">{item.subtype.replace(/_/g, " ")}</span>}
-        {item.recurrence_text && (
-          <span className="pill">
-            <Icon name="repeat" size={12} /> {item.recurrence_text}
-          </span>
+    <div className={`card action ${a.status}`}>
+      <p className={off ? "small muted struck" : "small"}>
+        <Icon name={icon} size={14} className={a.status === "done" ? "tone-ok" : a.status === "failed" ? "tone-bad" : undefined} />{" "}
+        {a.item && !off ? (
+          <a href={`#/item/${a.item.id}`} onClick={onNavigate}>
+            {a.label}
+          </a>
+        ) : (
+          a.label
         )}
-      </div>
-      {item.status_line && <p className={`small tone-${item.status_line.tone}`}>{item.status_line.text}</p>}
-      {item.confidence != null && item.confidence < 0.6 && <p className="muted small">Not sure I got this right. Tap anything to fix it.</p>}
-
-      {editing === "title" && <TextEdit value={item.title} onSave={(v) => patch({ title: v })} />}
-      {editing === "place" && <TextEdit value={item.place_hint ?? ""} onSave={(v) => patch({ place_hint: v || null })} />}
-      {editing === "for" && <PersonPick people={people} value={item.for_person?.name ?? null} onSave={(name) => patch({ for_person_name: name ?? "" })} />}
-      {editing === "by" && <PersonPick people={people} value={item.requested_by?.name ?? null} onSave={(name) => patch({ requested_by_name: name ?? "" })} />}
-      {editing === "when" && <WhenEdit item={item} onSave={(b) => patch(b)} />}
-
-      {question && (
-        <form className="question" onSubmit={answerQuestion}>
-          <label className="field">
-            {question.question}
-            <input value={answer} onChange={(e) => setAnswer(e.target.value)} />
-          </label>
+        {a.item && when(a.item) && !off ? <span className="muted"> · {when(a.item)}</span> : null}
+      </p>
+      {!!a.also?.length && !off && (
+        <p className="small muted">
+          Also:{" "}
+          {a.also.map((i, n) => (
+            <span key={i.id}>
+              {n > 0 && ", "}
+              <a href={`#/item/${i.id}`} onClick={onNavigate}>
+                {i.title}
+              </a>
+            </span>
+          ))}
+        </p>
+      )}
+      {a.status === "pending" && (
+        <>
+          {a.reason && <p className="small muted">{a.reason}</p>}
           <div className="row">
-            <button className="btn primary">Save</button>
-            <button type="button" className="btn ghost" onClick={onDone}>
+            <button className="btn primary small" disabled={busy} onClick={() => op("confirm")}>
+              Confirm
+            </button>
+            <button className="btn ghost small" disabled={busy} onClick={() => op("dismiss")}>
               Skip
             </button>
           </div>
+        </>
+      )}
+      {a.status === "done" && (
+        <div className="row">
+          {a.item && (
+            <a className="btn ghost small" href={`#/item/${a.item.id}`} onClick={onNavigate}>
+              Edit
+            </a>
+          )}
+          <button className="btn ghost small" disabled={busy} onClick={() => op("undo")}>
+            Undo
+          </button>
+        </div>
+      )}
+      {a.status === "done" && a.question && !answered && (
+        <form className="question" onSubmit={answerQuestion}>
+          <label className="field">
+            {a.question.question}
+            <input value={answer} onChange={(e) => setAnswer(e.target.value)} />
+          </label>
+          <button className="btn primary small">Save</button>
         </form>
       )}
-      {err && <p className="error">{err}</p>}
-      {!question && touched && (
-        <button className="btn ghost" onClick={onDone}>
-          Done
-        </button>
-      )}
+      {(err || (a.status === "failed" && a.error)) && <p className="error small">{err || a.error}</p>}
     </div>
-  );
-}
-
-function TextEdit({ value, onSave }: { value: string; onSave: (v: string) => void }) {
-  const [v, setV] = useState(value);
-  return (
-    <form
-      className="row edit"
-      onSubmit={(e) => {
-        e.preventDefault();
-        onSave(v.trim());
-      }}
-    >
-      <input value={v} onChange={(e) => setV(e.target.value)} autoFocus maxLength={200} />
-      <button className="btn primary">Save</button>
-    </form>
   );
 }
 

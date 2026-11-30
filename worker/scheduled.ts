@@ -1,4 +1,5 @@
 // The one cron (every 5 minutes): reminders, morning brief, housekeeping, weekly backup.
+import { pruneChat } from "./chat";
 import type { Env } from "./env";
 import { holidayLine } from "./core/day";
 import { purgeGoogleStates, syncGoogle } from "./google";
@@ -197,6 +198,7 @@ async function housekeeping(env: Env, now: Date) {
     db.prepare("DELETE FROM settings WHERE key LIKE 'brief:%' AND key < ?").bind(`brief:${new Date(now.getTime() - 3 * 86400_000).toISOString().slice(0, 10)}`),
     ...expired.map((r) => db.prepare("DELETE FROM settings WHERE key = ?").bind(r.key)),
   ]);
+  await pruneChat(db, now);
 }
 
 /**
