@@ -15,6 +15,8 @@ import { UndoToast } from "./undo";
 import { ReviewScreen } from "./review";
 import { TzBanner, checkTz } from "./tzbanner";
 import { PushBanner } from "./pushbanner";
+import { InboxScreen } from "./inbox";
+import { routeFor, unreadLabel } from "./inboxroute";
 
 interface Status {
   setup_done: boolean;
@@ -111,13 +113,23 @@ function Main({ hasPasskey, onSignedOut, onPasskeyAdded }: { hasPasskey: boolean
   const loadBrief = useCallback(
     () =>
       api<Brief>("/api/brief")
-        .then((b) => {
-          setBrief(b);
-          setBadge(b.today.length + b.overdue.length);
+        .then((b) => setBrief(b))
+        .catch(() => {}),
+    [],
+  );
+  // Unread notifications: the bell's count and the Home Screen badge are the same number.
+  const [unread, setUnread] = useState(0);
+  const loadUnread = useCallback(
+    () =>
+      api<{ unread: number }>("/api/inbox")
+        .then((r) => {
+          setUnread(r.unread);
+          setBadge(r.unread);
         })
         .catch(() => {}),
     [],
   );
+  const clearUnread = useCallback(() => setUnread(0), []);
 
   // A typed name in a form may have created a person: reload the list everywhere.
   useEffect(() => {
@@ -138,6 +150,7 @@ function Main({ hasPasskey, onSignedOut, onPasskeyAdded }: { hasPasskey: boolean
     loadItems();
     loadPeople();
     loadBrief();
+    loadUnread();
     if (initial === "digest") location.hash = "#/digest";
     if (initial === "review") location.hash = "#/review";
     const flush = () =>
@@ -148,16 +161,16 @@ function Main({ hasPasskey, onSignedOut, onPasskeyAdded }: { hasPasskey: boolean
     flush();
     addEventListener("online", flush);
     // Coming back to the app (it stays alive in the iOS app switcher): refresh.
-    const vis = () => document.visibilityState === "visible" && (loadItems(), loadBrief());
+    const vis = () => document.visibilityState === "visible" && (loadItems(), loadBrief(), loadUnread());
     document.addEventListener("visibilitychange", vis);
     return () => {
       removeEventListener("online", flush);
       document.removeEventListener("visibilitychange", vis);
     };
-  }, [loadItems, loadPeople, loadBrief, initial]);
+  }, [loadItems, loadPeople, loadBrief, loadUnread, initial]);
 
   const route = hash.match(/^#\/(item|life|thing)\/([0-9A-Za-z_]{2,40})$/);
-  const sub = route ? { kind: route[1], id: route[2] } : hash === "#/things" ? { kind: "things", id: "" } : hash === "#/digest" ? { kind: "digest", id: "" } : hash === "#/review" ? { kind: "review", id: "" } : null;
+  const sub = route ? { kind: route[1], id: route[2] } : hash === "#/things" ? { kind: "things", id: "" } : hash === "#/digest" ? { kind: "digest", id: "" } : hash === "#/review" ? { kind: "review", id: "" } : hash === "#/inbox" ? { kind: "inbox", id: "" } : null;
   const back = () => {
     if (history.length > 1) history.back();
     else location.hash = "";
@@ -177,6 +190,10 @@ function Main({ hasPasskey, onSignedOut, onPasskeyAdded }: { hasPasskey: boolean
           <span className="brand">Muninn</span>
           <span className="spacer" />
           {queued > 0 && <span className="badge">{queued} waiting</span>}
+          <button className="iconbtn bell" aria-label={unread ? `What's new, ${unread} unread` : "What's new"} onClick={() => (location.hash = "#/inbox")}>
+            <Icon name="bell" />
+            {unread > 0 && <span className="count">{unreadLabel(unread)}</span>}
+          </button>
         </div>
       </header>
       {/* The large title scrolls with the page, like iOS; only the slim bar above stays, on a solid background. */}
@@ -197,6 +214,18 @@ function Main({ hasPasskey, onSignedOut, onPasskeyAdded }: { hasPasskey: boolean
           <ThingsScreen onBack={back} />
         ) : sub?.kind === "digest" ? (
           <Digest onBack={back} />
+        ) : sub?.kind === "inbox" ? (
+          <InboxScreen
+            onBack={back}
+            onSeen={clearUnread}
+            onOpen={(url) => {
+              const r = routeFor(url);
+              setTab(r.tab);
+              // Replace the list in history so Back from the item returns to where you were before it.
+              history.replaceState(null, "", location.pathname + location.search + r.hash);
+              dispatchEvent(new HashChangeEvent("hashchange"));
+            }}
+          />
         ) : sub?.kind === "review" ? (
           <ReviewScreen onBack={back} />
         ) : (

@@ -191,7 +191,7 @@ async function housekeeping(env: Env, now: Date) {
   await db.batch([
     db.prepare("DELETE FROM sessions WHERE expires_at < ?").bind(iso),
     db.prepare("DELETE FROM auth_attempts WHERE at < ?").bind(new Date(now.getTime() - 86400_000).toISOString()),
-    db.prepare("DELETE FROM events WHERE type IN ('push_failed', 'push_gone') AND at < ?").bind(new Date(now.getTime() - 30 * 86400_000).toISOString()),
+    db.prepare("DELETE FROM events WHERE type IN ('push_failed', 'push_gone', 'notice') AND at < ?").bind(new Date(now.getTime() - 30 * 86400_000).toISOString()),
     db.prepare("DELETE FROM settings WHERE key LIKE 'review:%' AND key < ?").bind(`review:${new Date(now.getTime() - 60 * 86400_000).toISOString().slice(0, 10)}`),
     db.prepare("DELETE FROM settings WHERE key LIKE 'brief:%' AND key < ?").bind(`brief:${new Date(now.getTime() - 3 * 86400_000).toISOString().slice(0, 10)}`),
     ...expired.map((r) => db.prepare("DELETE FROM settings WHERE key = ?").bind(r.key)),

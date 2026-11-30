@@ -41,6 +41,7 @@ import {
   postTip,
   upcoming,
 } from "./routes/life";
+import { getInbox, markInboxSeen } from "./inbox";
 import { runScheduled } from "./scheduled";
 import { getReview } from "./routes/review";
 import { deleteFile, getFile, listFiles, uploadFile } from "./routes/files";
@@ -198,6 +199,8 @@ async function api(req: Request, env: Env): Promise<Response> {
   }
   if (path === "/api/push/unsubscribe" && m === "POST") return unsubscribePush(repo, req);
   if (path === "/api/push/check" && m === "POST") return checkPush(repo, req);
+  if (path === "/api/inbox" && m === "GET") return getInbox(repo);
+  if (path === "/api/inbox/seen" && m === "POST") return markInboxSeen(repo);
   if (path === "/api/push/test" && m === "POST") return testPush(repo);
   if (path === "/api/devices" && m === "GET") return listDevices(repo);
   if ((mm = path.match(new RegExp(`^/api/devices/${ID}$`))) && m === "DELETE") return deleteDevice(repo, mm[1]);

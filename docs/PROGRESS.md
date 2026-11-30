@@ -1,5 +1,10 @@
 # Progress and decisions
 
+## 2026-11-30: "What's new" behind the badge
+
+- **Asked by the user:** the icon badge appeared, but nothing in the app said what was new. Now every notification that reaches a device is kept for 30 days as an `events` row of type `notice` (title, body and link encrypted, no migration). A bell in the top bar shows the unread count and opens "What's new", newest first. Tapping one opens its item or tab.
+- **Badge = unread notifications** (it used to be today's plus overdue items, which had no visible counterpart). `pushToDevices` sets it on each push (unread + 1). Opening the list stores one watermark (`inbox_seen_at`) and clears the badge. Test pushes aren't kept. Stored links are same-origin paths only.
+
 ## 2026-11-29: notifications as one switch
 
 - **Asked by the user:** "an on or off switch just like every app" instead of subscribing. Settings → Notifications is now one switch per device. On: asks the phone's permission (unavoidable, once), subscribes, saves, sends a test. Off: unsubscribes and remembers it (localStorage), so nothing turns it back on by itself.
