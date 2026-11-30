@@ -102,4 +102,43 @@ describe("reminder delivery", () => {
     expect(await reminded()).not.toBeNull();
     expect(await env.DB.prepare("SELECT 1 FROM events WHERE type = 'push_sent'").first()).toBeTruthy();
   });
+
+  it("backs off while every device keeps failing, instead of retrying every 5 minutes", async () => {
+    await withPush();
+    let calls = 0;
+    let status = 403;
+    vi.stubGlobal("fetch", async () => (calls++, new Response("", { status })));
+    const due = "2026-11-24T16:00:00Z";
+    await env.DB.prepare(
+      "INSERT INTO items (id, kind, title_enc, status, window_start, window_end, due_at, created_at, updated_at) VALUES ('01J0000000000000000000000A', 'task', 'x', 'open', ?, ?, ?, ?, ?)",
+    )
+      .bind("2026-11-24T06:00:00Z", "2026-11-25T06:00:00Z", due, due, due)
+      .run();
+    const at = (hhmm: string) => runScheduled(env, new Date(`2026-11-24T${hhmm}:00Z`));
+    await at("16:01"); // fails: 1
+    await at("16:06"); // retried after 5 min, fails: 2
+    const after2 = calls;
+    await at("16:11"); // waits 10 min from 16:06
+    expect(calls).toBe(after2);
+    await at("16:16"); // tried again, fails: 3
+    expect(calls).toBeGreaterThan(after2);
+    const failures = await env.DB.prepare("SELECT COUNT(*) AS n FROM events WHERE type = 'push_failed'").first<{ n: number }>();
+    expect(failures!.n).toBe(3);
+    // A fixed device (fresh subscribe resets fail_count) gets the reminder at the next run, no waiting.
+    status = 201;
+    await env.DB.prepare("UPDATE push_subscriptions SET fail_count = 0, last_error = NULL").run();
+    await at("16:21");
+    expect((await env.DB.prepare("SELECT reminded_start_at AS r FROM items").first<{ r: string | null }>())!.r).not.toBeNull();
+  });
+});
+
+describe("push retry wait", () => {
+  it("doubles from 5 minutes up to an hour, and never waits while a device is healthy", async () => {
+    const { pushRetryAt } = await import("../worker/core/nudges");
+    const t = "2026-11-24T16:00:00.000Z";
+    const wait = (n: number) => (pushRetryAt([{ fail_count: n, last_error_at: t }])!.getTime() - Date.parse(t)) / 60_000;
+    expect([1, 2, 3, 4, 5, 9].map(wait)).toEqual([5, 10, 20, 40, 60, 60]);
+    expect(pushRetryAt([{ fail_count: 3, last_error_at: t }, { fail_count: 0, last_error_at: null }])).toBeNull();
+    expect(pushRetryAt([])).toBeNull();
+  });
 });
