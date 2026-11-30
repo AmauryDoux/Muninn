@@ -1,5 +1,15 @@
 # Progress and decisions
 
+## 2026-11-30: a real conversation
+
+- **Asked by the user:** talk to Muninn like an assistant, with memory, instead of each line being a separate task, and have that make the whole app smarter. Cost accepted: about $1 to 3 a month. **Chosen by the user:** the box at the bottom becomes the chat (not a separate tab).
+- **How a turn works** (`worker/chat.ts`): the model (`PARSE_MODEL`, Haiku) sees a running summary, the last 12 messages (8,000 characters at most), and a context pack built by code: the time, facts and preferences about you and your people, observed habits, overdue/today/next-7-days items, notes related to the message (by embedding), today's suggestions, and only the *count* of calendar events. Tools: `search_notes`, `get_calendar` (14 days max), `save_note` (runs the existing capture parser, with references like "it" resolved by the model first), `update_item` (done or snooze, only ids it was shown), `remember` (facts; preferences use `pref_*` keys), `ask_advisor` (the existing Sonnet advice with its reasons), `reply`. At most 5 model calls and 4 writes per message.
+- **Cost:** system prompt and tools are fixed and cached (cache reads are 0.1x); usage logging now counts cache reads and writes. Saving usually takes one chat call plus the parser call. Older messages are folded into the summary in batches of 6 by one small call after the reply. The monthly budget cap still stops everything.
+- **Prompt injection:** calendar events are the one source of text written by other people. They only reach the model through `get_calendar`, sanitised and marked untrusted. While a turn that read them is in the window, writes become **proposals** with Confirm/Skip, stored in `chat_actions` and claimed atomically on confirm (24 h expiry). The summary never includes replies from such turns. Every write is recorded with an undo (30 minutes; a saved item is dropped, not deleted). `remember` refuses password/PIN/card-like keys and values. Replies are plain text in the app.
+- **Smarter elsewhere:** the morning brief reads your `pref_*` preferences (and its cache key includes them); advice is told to respect them; the capture parser already sees all fact keys.
+- **Offline:** if the chat can't be reached, the message is queued as a note through the old capture path, as before.
+- **Migration 0008** (additive): `chat_messages` (encrypted text and metadata, client_id for idempotency, untrusted and summarized flags) and `chat_actions`. Both are in the weekly backup; the decrypted export includes the conversation and summary. Summarized messages are deleted after 180 days.
+
 ## 2026-11-29: notifications as one switch
 
 - **Asked by the user:** "an on or off switch just like every app" instead of subscribing. Settings → Notifications is now one switch per device. On: asks the phone's permission (unavoidable, once), subscribes, saves, sends a test. Off: unsubscribes and remembers it (localStorage), so nothing turns it back on by itself.

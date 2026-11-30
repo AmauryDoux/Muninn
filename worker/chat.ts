@@ -420,8 +420,11 @@ const describe = (tool: string, args: Record<string, unknown>, people: Person[])
       return args.action === "done" ? "Mark done" : `Snooze (${String(args.action).replace("snooze_", "").replace("_", " ")})`;
     case "remember": {
       const about = asString(args.about, 80);
-      const who = !about || /^(me|myself|i|user)$/i.test(about) ? "you" : (matchPerson(people, { mention: about, relation: null })?.name ?? about);
-      return `Remember about ${who}: ${String(args.key).replace(/_/g, " ")} = ${asString(args.value, 120)}`;
+      const key = String(args.key);
+      const what = key.replace(/^pref_/, "").replace(/_/g, " ") + (key.startsWith("pref_") ? " preference" : "");
+      const self = !about || about === "me" || /^(myself|i|user)$/i.test(about);
+      const who = self ? "Your" : `${matchPerson(people, { mention: about, relation: null })?.name ?? about}'s`;
+      return `Remember ${who.toLowerCase() === "your" ? "your" : who} ${what}: ${asString(args.value, 120)}`;
     }
   }
   return tool;
@@ -549,7 +552,7 @@ async function execute(repo: Repo, rs: ReminderSettings, people: Person[], id: s
         .all<{ id: string }>();
       const factId = await addFactSmart(repo, { subjectType, subjectId: person?.id ?? null, key: String(args.key), value: String(args.value), source: "told" }, rs.tz);
       await finish("done", { fact_id: factId, prev_ids: prev.map((p) => p.id) });
-      return { ...base, status: "done", label: `Remembered: ${label.replace(/^Remember /, "")}` };
+      return { ...base, status: "done", label: `Remembered ${label.replace(/^Remember /, "")}` };
     }
     throw new Error("unknown tool");
   } catch (e) {

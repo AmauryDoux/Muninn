@@ -18,14 +18,15 @@ Worker ──▶ D1 (encrypted columns) · Workers AI (embeddings, Whisper) · A
 | `worker/auth.ts` | Setup code, username + password, passkeys (SimpleWebAuthn), sessions, rate limits, fresh-check for sensitive screens |
 | `worker/engine.ts` | Life engine I/O: attrs, things, trigger sync and firing, recurring roll-forward |
 | `worker/advice.ts` | Tip refresh/selection, pattern and weather refresh |
-| `worker/ai.ts`, `worker/brief.ts` | Every model call |
+| `worker/ai.ts`, `worker/brief.ts`, `worker/chat.ts` | Every model call; `chat.ts` is the conversation (tools, summary, confirm and undo), its pure rules in `worker/core/chat.ts` |
 | `worker/routes/` | Capture/recall/advice, items, profile (people, facts, patterns), push, settings, usage, export |
 | `worker/scheduled.ts` | Trigger firing, reminders, morning brief, patterns (03:00), weather (05:00), tips (06:00), ideas digest (Sun 18:00), housekeeping, weekly backup; each job isolated |
 | `app/src/` | React 19 PWA |
 | `migrations/` | D1 schema |
 
 ## Rules the code follows
-- **Code computes, the model reads language.** The parser returns a time *reference* ("relative week +1"); `worker/core/time.ts` turns it into dates. Recall gets a filter object; `worker/core/recall.ts` builds parameterised SQL. The model never writes SQL and has no tools.
+- **Code computes, the model reads language.** The parser returns a time *reference* ("relative week +1"); `worker/core/time.ts` turns it into dates. Recall gets a filter object; `worker/core/recall.ts` builds parameterised SQL. The model never writes SQL. Only the conversation (`worker/chat.ts`) has tools, and its writes go through the same code paths as the app (capture parser, item actions, facts).
+- **Text from other people is untrusted.** Calendar event titles and locations reach the conversation model only through `get_calendar`, stripped of tags and control characters and labelled untrusted. While such text is in the recent window, every write the model attempts becomes a proposal the user confirms with a tap (`needsConfirmation` in `worker/core/chat.ts`). Replies are shown as plain text, never HTML or markdown, so there is no channel to load a URL.
 - **Model output is data.** Every response is validated against a Zod schema (structured outputs); unknown ids are dropped.
 - **Encrypted at the application layer:** note text, titles, details, attributes, people's names and aliases, fact values, cached briefs. AES-256-GCM, random IV, `table:id:column` as associated data. Not encrypted: ids, times, status, kind, relation, fact keys, place hints, event metadata.
 - **Push payloads carry no item text** ("Reminder: 2 items due").
@@ -41,7 +42,9 @@ All under `/api`, JSON, same-origin `Origin` required on writes.
 | `POST /auth/login` | username + password | Rate limited |
 | `POST /auth/passkey/{login,reauth,register}/{options,verify}` | varies | WebAuthn |
 | `POST /auth/reauth`, `/auth/password`, `/auth/logout`, `/auth/logout-all`, `GET /auth/username` | session | |
-| `POST /capture` | session | Tell or ask: returns a confirmed item or an answer |
+| `POST /capture` | session | Tell or ask: returns a confirmed item or an answer (iOS Shortcut and the offline queue) |
+| `GET|POST|DELETE /chat` | session | The conversation: history, one turn (reply plus what was done), forget it |
+| `POST /chat/actions/:id` (`confirm|dismiss|undo`) | session | Confirm a proposed write, skip it, or undo a write (30 minutes) |
 | `POST /transcribe` | session | Audio to text (Whisper) |
 | `GET /items?view=open|done|recent`, `GET|PATCH|DELETE /items/:id`, `POST /items/:id/act` | session (delete: fresh) | |
 | `GET /brief` | session | Today, overdue, one-line summary |
