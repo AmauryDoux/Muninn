@@ -31,6 +31,7 @@ beforeEach(async () => {
   });
 });
 afterEach(() => {
+  vi.useRealTimers();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
 });
@@ -39,6 +40,9 @@ const post = (body: unknown) => new Request("https://m.test/api/x", { method: "P
 
 describe("cron over a full Sunday", () => {
   it("runs every job without errors and produces triggers, tips and weather", async () => {
+    // Setup uses the wall clock (when the fact was told, when triggers are first scheduled), so pin it to the morning
+    // of the simulated day. Without this the test started failing once the real date passed 2026-11-29.
+    vi.useFakeTimers({ toFake: ["Date"], now: new Date("2026-11-29T05:00:00Z") });
     const emma = await repo.createPerson("Emma", "daughter", ["daughter"]);
     await addFactSmart(repo, { subjectType: "person", subjectId: emma.id, key: "birthday", value: "--12-08", source: "told" }, TZ);
     await createLifeItem(repo, post({ subtype: "gift_idea", title: "Blue Lego set", for_person_id: emma.id }), TZ);

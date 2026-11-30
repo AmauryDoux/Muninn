@@ -466,6 +466,9 @@ async function validateWrite(st: TurnState, tool: string, input: Record<string, 
 async function writeTool(st: TurnState, tool: "save_note" | "update_item" | "remember", input: Record<string, unknown>): Promise<ToolResult> {
   const args = await validateWrite(st, tool, input);
   if (typeof args === "string") return fail(args);
+  // A save proposed while calendar text is in view may only add a new item when confirmed: the parser must not turn
+  // the tapped "Save: ..." into a change to one of the user's open items.
+  if (st.confirm && tool === "save_note") args.add_only = true;
   const id = ulid();
   const iso = st.now.toISOString();
   await st.repo.db
@@ -516,10 +519,10 @@ async function execute(repo: Repo, rs: ReminderSettings, people: Person[], id: s
     repo.db.prepare("UPDATE chat_actions SET status = ?, result_json = ?, updated_at = ? WHERE id = ?").bind(status, result ? JSON.stringify(result) : null, iso, id).run();
   try {
     if (tool === "save_note") {
-      const r = await captureNote(repo, { text: String(args.text), source: "text", clientId: null }, rs.tz, { saveOnly: true });
+      const r = await captureNote(repo, { text: String(args.text), source: "text", clientId: null }, rs.tz, { saveOnly: true, addOnly: args.add_only === true });
       const item = r.item as ItemView;
       const also = (r.also ?? []) as ItemView[];
-      await finish("done", { item_id: item.id, capture_id: r.capture_id ?? null, also_ids: also.map((a) => a.id), updated: r.updated ?? null });
+      await finish("done", { item_id: item.id, capture_id: r.capture_id ?? null, also_ids: also.map((a) => a.id), updated: r.updated ?? null, facts: r.fact_changes ?? [] });
       return {
         ...base,
         status: "done",
@@ -837,11 +840,13 @@ async function undo(repo: Repo, rs: ReminderSettings, tool: string, r: Record<st
   const iso = new Date(now).toISOString();
   const tooLate = () => new HttpError(409, "nothing_to_undo", "Too late to undo.");
   if (tool === "save_note") {
+    const facts = (r.facts as { id: string; prev: string[] }[] | undefined) ?? [];
     if (r.updated && r.capture_id) {
       const res = await revertUpdate(repo, internalRequest({ as_new: false }), String(r.capture_id), rs.tz).catch((e) => {
         throw e instanceof HttpError ? e : tooLate();
       });
       void res;
+      await undoFacts(repo, facts);
       return;
     }
     const ids = [String(r.item_id), ...((r.also_ids as string[] | undefined) ?? [])];
@@ -853,6 +858,8 @@ async function undo(repo: Repo, rs: ReminderSettings, tool: string, r: Record<st
     if (!results.length || results.some((x) => now - Date.parse(x.created_at) > UNDO_WINDOW_MS)) throw tooLate();
     await repo.db.batch(results.map((x) => repo.db.prepare("UPDATE items SET status = 'dropped', updated_at = ? WHERE id = ?").bind(iso, x.id)));
     await repo.db.prepare("UPDATE triggers SET active = 0 WHERE item_id IN (" + ids.map(() => "?").join(",") + ")").bind(...ids).run();
+    // Facts the parser took from the note ("Emma is allergic to nuts") go too, and the values they replaced come back.
+    await undoFacts(repo, facts);
     return;
   }
   if (tool === "update_item") {
@@ -863,13 +870,20 @@ async function undo(repo: Repo, rs: ReminderSettings, tool: string, r: Record<st
     const factId = String(r.fact_id);
     const f = await repo.db.prepare("SELECT created_at FROM facts WHERE id = ?").bind(factId).first<{ created_at: string }>();
     if (!f || now - Date.parse(f.created_at) > UNDO_WINDOW_MS) throw tooLate();
-    const prev = (r.prev_ids as string[] | undefined) ?? [];
-    await repo.db.batch([
-      repo.db.prepare("DELETE FROM triggers WHERE anchor_type = 'fact' AND anchor_id = ?").bind(factId),
-      repo.db.prepare("UPDATE facts SET active = 0 WHERE id = ?").bind(factId),
-      ...prev.map((p) => repo.db.prepare("UPDATE facts SET active = 1 WHERE id = ?").bind(p)),
-    ]);
+    await undoFacts(repo, [{ id: factId, prev: (r.prev_ids as string[] | undefined) ?? [] }]);
   }
+}
+
+/** Takes back facts a chat action added and reactivates what each replaced. Newest first, so a chain unwinds in order. */
+async function undoFacts(repo: Repo, facts: { id: string; prev: string[] }[]): Promise<void> {
+  if (!facts.length) return;
+  await repo.db.batch(
+    [...facts].reverse().flatMap((f) => [
+      repo.db.prepare("DELETE FROM triggers WHERE anchor_type = 'fact' AND anchor_id = ?").bind(f.id),
+      repo.db.prepare("UPDATE facts SET active = 0 WHERE id = ?").bind(f.id),
+      ...f.prev.map((p) => repo.db.prepare("UPDATE facts SET active = 1 WHERE id = ?").bind(p)),
+    ]),
+  );
 }
 
 /** Housekeeping: proposals nobody answered expire; summarized messages older than 180 days go. */

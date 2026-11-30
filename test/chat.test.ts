@@ -360,6 +360,38 @@ describe("prompt injection through the calendar", () => {
     expect((await repo.db.prepare("SELECT COUNT(*) AS n FROM items").first<{ n: number }>())!.n).toBe(1);
   });
 
+  it("a confirmed proposal only adds: it never changes one of your open items, whatever the parser says", async () => {
+    const id = "01J00000000000000000000009";
+    const now = new Date().toISOString();
+    await repo.db
+      .prepare("INSERT INTO items (id, kind, title_enc, status, created_at, updated_at) VALUES (?, 'task', ?, 'open', ?, ?)")
+      .bind(id, await repo.cipher.encrypt("Buy Emma's birthday gift", `items:${id}:title`), now, now)
+      .run();
+    events = [{ kind: "event", date: "2026-12-01", title: evil, id: "e1", at: "2026-12-01T18:00:00Z", end: null, all_day: false, calendar: "Shared", color: null, location: null }];
+    script = (_r, s) => (s === 0 ? [use("get_calendar", { from: "2026-12-01", to: "2026-12-01" })] : s === 1 ? [use("save_note", { text: "Bought Emma's gift" })] : [reply("Waiting.")]);
+    const b = await say("what's on tomorrow?");
+    // The parser would mark the gift task done if it were offered it.
+    let offered = "";
+    parseReply = (r) => ((offered = textOf(r.messages[0])), capture({ kind: "note", title: "Bought Emma's gift", update: "1", update_done: true }));
+    const done = await act(b.reply.meta.actions[0].id, "confirm");
+    expect(done.action.status).toBe("done");
+    expect(offered).not.toContain("birthday gift");
+    expect((await repo.getItemRow(id))!.status).toBe("open");
+  });
+
+  it("undo of a save also takes back the facts the parser read from it, and restores what they replaced", async () => {
+    const emma = await repo.createPerson("Emma", "daughter", ["daughter"]);
+    const old = await repo.addFact({ subjectType: "person", subjectId: emma.id, key: "allergies", value: "nuts", source: "told" });
+    parseReply = () => capture({ kind: "note", title: "Emma's allergies", facts: [{ subject: { mention: "Emma", relation: "daughter" }, about_thing: false, key: "allergies", value: "none" }] });
+    script = () => [use("save_note", { text: "Emma has no allergies any more" }), reply("Noted.")];
+    const b = await say("emma has no allergies any more");
+    const active = async () =>
+      (await repo.db.prepare("SELECT id FROM facts WHERE key = 'allergies' AND active = 1").all<{ id: string }>()).results.map((f) => f.id);
+    expect(await active()).not.toContain(old);
+    expect((await act(b.reply.meta.actions[0].id, "undo")).action.status).toBe("undone");
+    expect(await active()).toEqual([old]);
+  });
+
   it("without calendar text in view, writes run directly", async () => {
     parseReply = () => capture({ title: "Buy milk" });
     script = () => [use("save_note", { text: "Buy milk" }), reply("Added.")];
