@@ -259,7 +259,6 @@ function Main({ hasPasskey, onSignedOut, onPasskeyAdded }: { hasPasskey: boolean
       </main>
       {showComposer && (
         <CaptureBox
-          people={people}
           onCaptured={() => {
             loadItems();
             loadPeople();

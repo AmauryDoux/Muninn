@@ -1,4 +1,5 @@
 import { getCalendar } from "./calendar";
+import { chatAction, chatHistory, chatTurn, clearChat } from "./chat";
 import { finishConnect, googleEvents, listGoogle, patchGoogleCalendar, startConnect, syncGoogleNow, unlinkGoogle } from "./google";
 import type { Env } from "./env";
 import { handleAuth, requireFresh, requireSession } from "./auth";
@@ -55,7 +56,7 @@ function getCipher(env: Env): Promise<Cipher> {
 
 const ID = "([0-9A-Z]{26})";
 
-async function api(req: Request, env: Env): Promise<Response> {
+async function api(req: Request, env: Env, ctx?: ExecutionContext): Promise<Response> {
   const url = new URL(req.url);
   const path = url.pathname;
   const m = req.method;
@@ -98,6 +99,11 @@ async function api(req: Request, env: Env): Promise<Response> {
   let mm: RegExpMatchArray | null;
 
   if (path === "/api/capture" && m === "POST") return handleCapture(repo, req, rs.tz);
+  // The conversation. Replies can take a few model calls; the summary update runs after the response.
+  if (path === "/api/chat" && m === "GET") return chatHistory(repo, url);
+  if (path === "/api/chat" && m === "POST") return chatTurn(repo, req, rs, googleEvents(repo), ctx ? (p) => ctx.waitUntil(p) : undefined);
+  if (path === "/api/chat" && m === "DELETE") return clearChat(repo);
+  if ((mm = path.match(new RegExp(`^/api/chat/actions/${ID}$`))) && m === "POST") return chatAction(repo, req, mm[1], rs);
   if ((mm = path.match(new RegExp(`^/api/captures/${ID}/revert-update$`))) && m === "POST") return revertUpdate(repo, req, mm[1], rs.tz);
   if (path === "/api/transcribe" && m === "POST") return transcribeAudio(repo, req);
   if (path === "/api/items" && m === "GET") return listItems(repo, url);
@@ -213,11 +219,11 @@ async function api(req: Request, env: Env): Promise<Response> {
 }
 
 export default {
-  async fetch(req: Request, env: Env): Promise<Response> {
+  async fetch(req: Request, env: Env, ctx?: ExecutionContext): Promise<Response> {
     const url = new URL(req.url);
     if (url.pathname.startsWith("/api/")) {
       try {
-        return await api(req, env);
+        return await api(req, env, ctx);
       } catch (e) {
         return errorResponse(e);
       }
