@@ -1,5 +1,6 @@
 import { personFromTypedName } from "./capture";
 // The Life screens: categories, important dates, balances, study, things, tips and the ideas digest.
+import { dropItemVector } from "../vectors";
 import { actOnTip, currentTips } from "../advice";
 import { CATEGORIES, attrMoney, category, coerceAttrs, dateFactKind, GROUPS } from "../core/categories";
 import { ageOn, nextAnniversary, parseDateFact } from "../core/civil";
@@ -191,6 +192,8 @@ export async function patchLifeItem(repo: Repo, req: Request, id: string, tz: st
   if (!sets.length) throw new HttpError(400, "nothing_to_change");
   await repo.db.prepare(`UPDATE items SET ${sets.join(", ")}, updated_at = ? WHERE id = ?`).bind(...params, new Date().toISOString(), id).run();
   const fresh = (await repo.getItemRow(id))!;
+  // Attributes are part of what search reads for an item with no note ("Best Buy", "Dishwasher"): re-embed.
+  if (b.attrs !== undefined && !fresh.capture_id) await dropItemVector(repo.env, id);
   await syncItemTriggers(repo, fresh, tz);
   await repo.event("correction", { itemId: id, payload: { fields: [...(b.attrs !== undefined ? ["attrs"] : []), ...(b.recurrence !== undefined ? ["recurrence"] : [])] } });
   return json({ item: (await repo.itemViews([fresh]))[0] });
@@ -317,11 +320,14 @@ export async function ideasDigest(repo: Repo, url: URL, tz: string): Promise<Res
   const views = await repo.itemViews(results);
   const ids = results.map((r) => r.id);
   const vecs: { id: string; vec: Float32Array }[] = [];
-  for (let i = 0; i < ids.length; i += 90) {
-    const chunk = ids.slice(i, i + 90);
+  for (let i = 0; i < ids.length; i += 45) {
+    const chunk = ids.slice(i, i + 45); // bound twice below: stays under D1's 100 parameters
     const { results: vs } = await repo.db
-      .prepare(`SELECT item_id, vec FROM capture_vectors WHERE item_id IN (${chunk.map(() => "?").join(",")})`)
-      .bind(...chunk)
+      .prepare(
+        `SELECT item_id, vec FROM capture_vectors WHERE item_id IN (${chunk.map(() => "?").join(",")})
+         UNION ALL SELECT item_id, vec FROM item_vectors WHERE item_id IN (${chunk.map(() => "?").join(",")})`,
+      )
+      .bind(...chunk, ...chunk)
       .all<{ item_id: string; vec: ArrayBuffer }>();
     for (const v of vs) vecs.push({ id: v.item_id, vec: new Float32Array(v.vec instanceof ArrayBuffer ? v.vec : new Uint8Array(v.vec as unknown as number[]).buffer) });
   }

@@ -1,4 +1,5 @@
 import { personFromTypedName } from "./capture";
+import { dropItemVector, itemVectorId } from "../vectors";
 import { rollRecurring } from "../core/recurring";
 import { snoozeUntil, type ReminderSettings } from "../core/reminders";
 import { syncItemTriggers } from "../engine";
@@ -120,6 +121,8 @@ export async function patchItem(repo: Repo, req: Request, id: string, tz: string
   // New wording: drop the old search vector; the cron re-embeds the item from its current text within minutes.
   if ((p.title !== undefined || p.details !== undefined) && row.capture_id) {
     await repo.db.prepare("DELETE FROM capture_vectors WHERE capture_id = ?").bind(row.capture_id).run();
+  } else if (p.title !== undefined || p.details !== undefined) {
+    await dropItemVector(repo.env, id);
   }
   // Dates and people feed category triggers ("prepare 7 days before the recital").
   if (row.subtype) await syncItemTriggers(repo, (await repo.getItemRow(id))!, tz);
@@ -220,6 +223,7 @@ export async function deleteItem(repo: Repo, id: string): Promise<Response> {
     stmts.push(repo.db.prepare("DELETE FROM captures WHERE id = ?").bind(row.capture_id));
   }
   await repo.db.batch(stmts);
-  if (row.capture_id && repo.env.VECTORIZE) await repo.env.VECTORIZE.deleteByIds([row.capture_id]);
+  // D1's item_vectors row goes with the item (ON DELETE CASCADE); Vectorize needs telling.
+  if (repo.env.VECTORIZE) await repo.env.VECTORIZE.deleteByIds(row.capture_id ? [row.capture_id] : [itemVectorId(id)]);
   return json({ ok: true });
 }
