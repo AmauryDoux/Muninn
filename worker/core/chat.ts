@@ -60,6 +60,7 @@ export function summaryInput(msgs: StoredMessage[]): { role: string; text: strin
 export function untrustedText(s: string | null | undefined, max = 160): string {
   if (!s) return "";
   return s
+    // oxlint-disable-next-line no-control-regex -- stripping control characters is the point
     .replace(/[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u2028-\u202e\u2066-\u2069]/g, " ")
     .replace(/[<>]/g, "")
     .replace(/\s+/g, " ")
