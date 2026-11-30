@@ -20,7 +20,7 @@ import { refreshPatterns, refreshTips, refreshWeather } from "./advice";
 import { fireTriggers } from "./engine";
 import { inQuietHours } from "./core/time";
 import { briefHasContent, briefNotice, eventNotice, reminderNotice, tipNotice, type BriefParts } from "./core/notify";
-import { eventsDue, nudgeSettings, tipPushDue, TIP_PUSH_MIN_SCORE, type EventRow, type NudgeSettings } from "./core/nudges";
+import { eventsDue, nudgeSettings, pushRetryAt, tipPushDue, TIP_PUSH_MIN_SCORE, type EventRow, type NudgeSettings } from "./core/nudges";
 import { daySummary } from "./calendar";
 import { googleEvents } from "./google";
 import { currentTips } from "./advice";
@@ -46,7 +46,7 @@ export async function runScheduled(env: Env, now = new Date()): Promise<void> {
   await job("triggers", () => fireTriggers(repo, now, rs.tz));
   await job("reminders", () => reminders(repo, rs, now));
   const ns = nudgeSettings(settings);
-  if (await pushReady(repo)) {
+  if ((await pushReady(repo)) && !(await backingOff(repo, now))) {
     await job("event-heads-up", () => eventHeadsUps(repo, rs, ns, now));
     await job("tip-push", () => tipPush(repo, rs, ns, now));
   }
@@ -71,6 +71,7 @@ async function reminders(repo: Repo, rs: ReturnType<typeof reminderSettings>, no
   // Otherwise every reminder would count as sent and be lost once push is turned on.
   if (!repo.env.VAPID_PUBLIC_KEY || !repo.env.VAPID_PRIVATE_KEY) return;
   if (!(await db.prepare("SELECT 1 FROM push_subscriptions LIMIT 1").first())) return;
+  if (await backingOff(repo, now)) return;
   // No decryption needed: the cron only looks at times and ids.
   const { results } = await db
     .prepare(
@@ -146,7 +147,7 @@ async function reminders(repo: Repo, rs: ReturnType<typeof reminderSettings>, no
         ending: plan.reminders.every((r) => r.kind === "end"),
         badge,
       });
-  const delivered = await pushAll(repo, payload);
+  const delivered = await pushAll(repo, payload, now);
   const iso = now.toISOString();
   if (delivered === 0) {
     // Nothing reached a device: leave the reminders unmarked so the next run tries again, and record the failure
@@ -221,10 +222,11 @@ async function weeklyReviewPush(repo: Repo, rs: ReturnType<typeof reminderSettin
   const dayStart = startOfLocalDay(civilOf(now, rs.tz), rs.tz).toISOString();
   const sent = await sentToday(db, new Date(dayStart));
   if (sent.includes("review") || sent.length >= rs.dailyCap) return;
+  if (await backingOff(repo, now)) return;
   const review = await buildReview(repo, now, rs.tz);
   const c = review.counts;
   if (!c.done && !c.slipped && !c.coming && !c.ideas) return;
-  const delivered = await pushAll(repo, { title: "Your week", body: codeSummary(c), url: "/#/review", tag: "review" });
+  const delivered = await pushAll(repo, { title: "Your week", body: codeSummary(c), url: "/#/review", tag: "review" }, now);
   if (delivered === 0) return recordPushFailure(db, now.toISOString(), "review");
   await db
     .prepare("INSERT INTO events (id, at, type, nudge_type, payload_json) VALUES (?, ?, 'push_sent', 'review', ?)")
@@ -238,6 +240,20 @@ async function recordPushFailure(db: D1Database, iso: string, nudge: string): Pr
     .prepare("INSERT INTO events (id, at, type, nudge_type, payload_json) VALUES (?, ?, 'push_failed', ?, '{}')")
     .bind(crypto.randomUUID(), iso, nudge)
     .run();
+}
+
+/**
+ * Every device is failing: wait before the next cron push instead of retrying (and logging a failure) every 5
+ * minutes. Pushes you trigger (test, sign-in notice, arrival) are never held.
+ */
+async function backingOff(repo: Repo, now: Date): Promise<boolean> {
+  const { results } = await repo.db.prepare("SELECT fail_count, last_error_at FROM push_subscriptions").all<{ fail_count: number; last_error_at: string | null }>();
+  const at = pushRetryAt(results);
+  if (at && at > now) {
+    console.log("push backing off until", at.toISOString());
+    return true;
+  }
+  return false;
 }
 
 /** Push is possible at all: keys set and at least one device. Without it nothing is marked as sent. */
@@ -325,7 +341,7 @@ async function eventHeadsUps(repo: Repo, rs: ReturnType<typeof reminderSettings>
       }
     }
     const minutes = Math.max(1, Math.round((Date.parse(ev.start_at) - now.getTime()) / 60_000));
-    const delivered = await pushAll(repo, eventNotice({ id: ev.id, title, at: hhmm(ev.start_at, rs.tz), minutes, location }));
+    const delivered = await pushAll(repo, eventNotice({ id: ev.id, title, at: hhmm(ev.start_at, rs.tz), minutes, location }), now);
     if (delivered === 0) {
       await recordPushFailure(db, now.toISOString(), "event");
       continue;
@@ -363,7 +379,7 @@ async function tipPush(repo: Repo, rs: ReturnType<typeof reminderSettings>, ns: 
   const tip = tips.find((t) => !done.has(t.id));
   if (!tip) return;
   const showTitles = (await getSetting(db, "push_titles")) !== "0";
-  const delivered = await pushAll(repo, tipNotice(showTitles ? { title: tip.title, body: tip.wording ?? tip.body } : { title: null, body: null }));
+  const delivered = await pushAll(repo, tipNotice(showTitles ? { title: tip.title, body: tip.wording ?? tip.body } : { title: null, body: null }), now);
   const iso = now.toISOString();
   if (delivered === 0) return recordPushFailure(db, iso, "tip");
   await db.batch([

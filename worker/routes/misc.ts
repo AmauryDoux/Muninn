@@ -151,8 +151,8 @@ export async function pushToDevices(repo: Repo, payload: PushPayload, now = new 
 }
 
 /** Push to every device now; returns how many accepted it. */
-export async function pushAll(repo: Repo, payload: PushPayload): Promise<number> {
-  return (await pushToDevices(repo, payload)).delivered;
+export async function pushAll(repo: Repo, payload: PushPayload, now = new Date()): Promise<number> {
+  return (await pushToDevices(repo, payload, now)).delivered;
 }
 
 export async function testPush(repo: Repo): Promise<Response> {

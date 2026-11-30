@@ -76,3 +76,21 @@ export function pushErrorText(status: number): string {
   if (status >= 500) return "The push service is having trouble; Muninn will try again.";
   return `The push service refused the message (HTTP ${status}).`;
 }
+
+/** First retry after a failed push waits one cron run; each further failure doubles the wait, up to an hour. */
+const BACKOFF_BASE_MIN = 5;
+const BACKOFF_MAX_MIN = 60;
+
+/**
+ * When the cron may try pushing again after every device failed. Null: push now. While any device is healthy
+ * (fail_count 0, which a fresh subscribe also sets) there is no wait, so a fixed phone gets pushes at once.
+ * Otherwise the wait grows with the healthiest device's failure count, from its last failure.
+ */
+export function pushRetryAt(devices: { fail_count: number; last_error_at: string | null }[]): Date | null {
+  if (!devices.length || devices.some((d) => !d.fail_count)) return null;
+  const fails = Math.min(...devices.map((d) => d.fail_count));
+  const last = Math.max(...devices.map((d) => (d.last_error_at ? Date.parse(d.last_error_at) : 0)));
+  if (!last) return null;
+  const waitMin = Math.min(BACKOFF_MAX_MIN, BACKOFF_BASE_MIN * 2 ** (fails - 1));
+  return new Date(last + waitMin * 60_000);
+}
