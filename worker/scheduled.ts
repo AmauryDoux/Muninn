@@ -14,7 +14,7 @@ import { utf8 } from "./lib/b64";
 import { Repo } from "./repo";
 import { pushAll } from "./routes/misc";
 import { buildSnapshot } from "./core/snapshot";
-import { maintainVectors } from "./vectors";
+import { embedNoteLessItems, maintainVectors } from "./vectors";
 import { buildReview, codeSummary } from "./routes/review";
 import { embed } from "./ai";
 import { refreshPatterns, refreshTips, refreshWeather } from "./advice";
@@ -62,6 +62,7 @@ export async function runScheduled(env: Env, now = new Date()): Promise<void> {
   await job("google", () => syncGoogle(env, repo.cipher, now));
   if (env.BACKUPS && p.weekday === 0 && p.hour === 3 && p.minute < 5) await job("backup", () => backup(repo, now));
   await job("vectors", () => maintainVectors(env, repo.cipher, (t) => embed(env, t)));
+  await job("item-vectors", () => embedNoteLessItems(repo, (t) => embed(env, t)));
   // Heartbeat for the health view: a cron that stopped is otherwise invisible until a reminder is missed.
   await job("heartbeat", () => setSetting(env.DB, "cron_last_run", now.toISOString()));
 }

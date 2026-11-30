@@ -1,5 +1,7 @@
 // Vector search: Vectorize when bound, otherwise brute-force cosine over vectors stored in D1.
 import type { Env } from "./env";
+import { category } from "./core/categories";
+import type { ItemRow, ItemView, Repo } from "./repo";
 import { cosine, topK } from "./core/recall";
 
 const D1_SCAN_LIMIT = 3000; // keeps CPU per request low; raise only on Workers Paid
@@ -27,9 +29,11 @@ export async function searchVectors(
       .filter((m) => m.itemId && (!createdRange || (m.createdAt >= createdRange.start && m.createdAt < createdRange.end)))
       .slice(0, k);
   }
+  // Notes' vectors and those of items with no note (Life forms, triggers), newest first.
+  const both = "SELECT item_id, vec, created_at FROM capture_vectors UNION ALL SELECT item_id, vec, created_at FROM item_vectors";
   const sql = createdRange
-    ? "SELECT item_id, vec FROM capture_vectors WHERE created_at >= ? AND created_at < ? ORDER BY created_at DESC LIMIT ?"
-    : "SELECT item_id, vec FROM capture_vectors ORDER BY created_at DESC LIMIT ?";
+    ? `SELECT item_id, vec FROM (${both}) WHERE created_at >= ? AND created_at < ? ORDER BY created_at DESC LIMIT ?`
+    : `SELECT item_id, vec FROM (${both}) ORDER BY created_at DESC LIMIT ?`;
   const stmt = createdRange
     ? env.DB.prepare(sql).bind(createdRange.start, createdRange.end, D1_SCAN_LIMIT)
     : env.DB.prepare(sql).bind(D1_SCAN_LIMIT);
@@ -41,6 +45,67 @@ export async function searchVectors(
   return topK(rows, (r) => cosine(q, r.vec), k)
     .filter((x) => x.score > 0.3)
     .map((x) => ({ itemId: x.row.itemId, score: x.score }));
+}
+
+/** Vectorize id of an item with no note; notes use their capture id. */
+export const itemVectorId = (itemId: string) => `item:${itemId}`;
+
+export async function storeItemVector(env: Env, itemId: string, createdAt: string, vec: Float32Array) {
+  if (env.VECTORIZE) {
+    await env.VECTORIZE.upsert([{ id: itemVectorId(itemId), values: Array.from(vec), metadata: { item_id: itemId, created_at: createdAt } }]);
+  }
+  await env.DB.prepare("INSERT OR REPLACE INTO item_vectors (item_id, created_at, vec) VALUES (?, ?, ?)")
+    .bind(itemId, createdAt, new Uint8Array(vec.buffer, vec.byteOffset, vec.byteLength))
+    .run();
+}
+
+/** The item's text changed: drop its vector so the cron embeds the new wording. */
+export async function dropItemVector(env: Env, itemId: string) {
+  await env.DB.prepare("DELETE FROM item_vectors WHERE item_id = ?").bind(itemId).run();
+  if (env.VECTORIZE) await env.VECTORIZE.deleteByIds([itemVectorId(itemId)]);
+}
+
+/**
+ * What an item with no note is about, for search: its title, notes, category, what it is for or about, and its text
+ * fields ("Warranty · Dishwasher · Best Buy"). Pure.
+ */
+export function itemEmbedText(v: Pick<ItemView, "title" | "details" | "subtype" | "attrs" | "for_person" | "thing">): string {
+  const cat = category(v.subtype);
+  const attrs = cat
+    ? cat.fields.filter((f) => f.type === "text" || f.type === "enum").flatMap((f) => {
+        const x = v.attrs?.[f.key];
+        return typeof x === "string" && x ? [`${f.label}: ${f.optionLabels?.[x] ?? x}`] : [];
+      })
+    : [];
+  return [v.title, v.details, cat ? `${cat.label} (${cat.plural})` : null, v.thing?.name, v.for_person ? `for ${v.for_person.name}` : null, ...attrs]
+    .filter((x): x is string => !!x)
+    .join("\n")
+    .slice(0, 4000);
+}
+
+/**
+ * Cron: embeds items that have no note (made from a Life form or by a trigger) and no vector yet, a few per run, so
+ * asking in your own words finds them like any note. Dropped items are left out.
+ */
+export async function embedNoteLessItems(repo: Repo, embedText: (text: string) => Promise<Float32Array>, limit = REEMBED_PER_RUN): Promise<number> {
+  const { results } = await repo.db
+    .prepare(
+      `SELECT * FROM items i WHERE i.capture_id IS NULL AND i.status != 'dropped'
+       AND NOT EXISTS (SELECT 1 FROM item_vectors v WHERE v.item_id = i.id) ORDER BY i.created_at DESC LIMIT ?`,
+    )
+    .bind(limit)
+    .all<ItemRow>();
+  let n = 0;
+  for (const r of results) {
+    try {
+      const [v] = await repo.itemViews([r]);
+      await storeItemVector(repo.env, r.id, r.created_at, await embedText(itemEmbedText(v)));
+      n++;
+    } catch (e) {
+      console.warn("item embed failed", r.id, e instanceof Error ? e.message : e);
+    }
+  }
+  return n;
 }
 
 export async function deleteVectors(env: Env, captureIds: string[]) {
@@ -105,6 +170,26 @@ export async function maintainVectors(
       }
       const next = rows.length < VECTORIZE_SYNC_PER_RUN ? "done" : rows[rows.length - 1].capture_id;
       await env.DB.prepare("INSERT INTO settings (key, value) VALUES ('vectorize_cursor', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value").bind(next).run();
+    }
+  }
+  if (env.VECTORIZE) {
+    const cursor = (await env.DB.prepare("SELECT value FROM settings WHERE key = 'vectorize_item_cursor'").first<{ value: string }>())?.value ?? "";
+    if (cursor !== "done") {
+      const { results: rows } = await env.DB.prepare("SELECT item_id, created_at, vec FROM item_vectors WHERE item_id > ? ORDER BY item_id LIMIT ?")
+        .bind(cursor, VECTORIZE_SYNC_PER_RUN)
+        .all<{ item_id: string; created_at: string; vec: ArrayBuffer | number[] }>();
+      if (rows.length) {
+        await env.VECTORIZE.upsert(
+          rows.map((r) => ({
+            id: itemVectorId(r.item_id),
+            values: Array.from(new Float32Array(r.vec instanceof ArrayBuffer ? r.vec : new Uint8Array(r.vec).buffer)),
+            metadata: { item_id: r.item_id, created_at: r.created_at },
+          })),
+        );
+        synced += rows.length;
+      }
+      const next = rows.length < VECTORIZE_SYNC_PER_RUN ? "done" : rows[rows.length - 1].item_id;
+      await env.DB.prepare("INSERT INTO settings (key, value) VALUES ('vectorize_item_cursor', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value").bind(next).run();
     }
   }
   return { embedded, synced };
