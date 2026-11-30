@@ -194,7 +194,7 @@ async function api(req: Request, env: Env): Promise<Response> {
   // A browser that already passed that check once (device cookie) may turn notifications back on without it.
   if (path === "/api/push/subscribe" && m === "POST") {
     if (!(await trustedPushDevice(repo, req))) requireFresh(session);
-    return subscribePush(repo, req);
+    return subscribePush(repo, req, session.idHash);
   }
   if (path === "/api/push/unsubscribe" && m === "POST") return unsubscribePush(repo, req);
   if (path === "/api/push/check" && m === "POST") return checkPush(repo, req);
@@ -204,7 +204,7 @@ async function api(req: Request, env: Env): Promise<Response> {
   if (path === "/api/usage" && m === "GET") return getUsage(repo, url);
   if (path === "/api/health" && m === "GET") return getHealth(repo);
   if (path === "/api/settings" && m === "GET") return getSettings(repo);
-  if (path === "/api/settings" && m === "PUT") return putSettings(repo, req);
+  if (path === "/api/settings" && m === "PUT") return putSettings(repo, req, session);
 
   throw new HttpError(404, "not_found");
 }

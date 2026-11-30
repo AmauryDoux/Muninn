@@ -6,7 +6,7 @@ import { ago, setTz } from "./fmt";
 import { Health } from "./health";
 import { Sessions } from "./sessions";
 import { Icon } from "./icons";
-import { disablePush, enablePush, healPush, type PushState } from "./push";
+import { disablePush, enablePush, healPush, signOutPush, type PushState } from "./push";
 
 /** Under the switch: what is true now on this device. */
 const HERE_TEXT: Record<PushState["kind"], string> = {
@@ -227,8 +227,14 @@ export function Settings({ onSignedOut }: { onSignedOut: () => void }) {
         <ChangePassword onMsg={setMsg} />
         <Sessions hasPasskey={passkeys.length > 0} onMsg={setMsg} />
         <div className="row">
-          <button className="btn" onClick={() => api("/api/auth/logout", { method: "POST", body: {} }).then(onSignedOut)}>Sign out</button>
-          <button className="btn danger" onClick={() => confirm("Sign out every device?") && api("/api/auth/logout-all", { method: "POST", body: {} }).then(onSignedOut)}>
+          <button className="btn" onClick={async () => api("/api/auth/logout", { method: "POST", body: { endpoint: await signOutPush() } }).then(onSignedOut)}>Sign out</button>
+          <button
+            className="btn danger"
+            onClick={async () =>
+              confirm("Sign out every device? Notifications stop on all of them until you sign in and turn them on again.") &&
+              (await signOutPush(), api("/api/auth/logout-all", { method: "POST", body: {} }).then(onSignedOut))
+            }
+          >
             Sign out all devices
           </button>
         </div>
@@ -343,7 +349,7 @@ function ChangePassword({ onMsg }: { onMsg: (m: string) => void }) {
         e.preventDefault();
         try {
           await api("/api/auth/password", { body: { username, password: p } });
-          onMsg("Saved. Your password manager should offer to update it.");
+          onMsg("Saved. Your other devices were signed out. Your password manager should offer to update it.");
           setOpen(false);
         } catch (x) {
           onMsg(errText(x));
