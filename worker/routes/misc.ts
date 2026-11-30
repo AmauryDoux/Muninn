@@ -8,7 +8,7 @@ import { HttpError, json, readJson, str } from "../lib/http";
 import { USER_SETTING_KEYS, getSettingsMap, setSetting } from "../lib/settings";
 import { ulid } from "../lib/ulid";
 import { toB64url } from "../lib/b64";
-import { readCookie } from "../auth";
+import { readCookie, requireFresh, type Session } from "../auth";
 import { isAllowedPushEndpoint, sendPush, vapidKeysMatch } from "../lib/webpush";
 import { DEFAULT_NUDGE_SETTINGS, EVENT_LEADS, pushErrorText } from "../core/nudges";
 import type { ItemRow, Repo } from "../repo";
@@ -27,19 +27,28 @@ import { currentTips } from "../advice";
 export const PUSH_DEVICE_COOKIE = "muninn_push";
 const PUSH_DEVICE_MAX_AGE = 400 * 86400; // the longest browsers keep a cookie
 
+/**
+ * What the device cookie's MAC covers. "Sign out all devices" bumps `push_device_version`, which voids every device
+ * cookie handed out before. Version 1 (never bumped) keeps the original format, so existing cookies stay valid.
+ */
+async function pushDeviceMessage(db: D1Database, id: string): Promise<string> {
+  const v = Number((await getSettingsMap(db)).get("push_device_version") ?? "1");
+  return v > 1 ? `push-device:v${v}:${id}` : `push-device:${id}`;
+}
+
 export async function trustedPushDevice(repo: Repo, req: Request): Promise<boolean> {
   const v = readCookie(req, PUSH_DEVICE_COOKIE);
   const m = v ? /^([A-Za-z0-9_-]{16,64})\.([A-Za-z0-9_-]{16,128})$/.exec(v) : null;
-  return !!m && (await repo.cipher.macVerify(`push-device:${m[1]}`, m[2]));
+  return !!m && (await repo.cipher.macVerify(await pushDeviceMessage(repo.db, m[1]), m[2]));
 }
 
 async function pushDeviceCookie(repo: Repo): Promise<string> {
   const id = toB64url(crypto.getRandomValues(new Uint8Array(18)));
-  const mac = await repo.cipher.mac(`push-device:${id}`);
+  const mac = await repo.cipher.mac(await pushDeviceMessage(repo.db, id));
   return `${PUSH_DEVICE_COOKIE}=${id}.${mac}; Path=/api/push; HttpOnly; Secure; SameSite=Strict; Max-Age=${PUSH_DEVICE_MAX_AGE}`;
 }
 
-export async function subscribePush(repo: Repo, req: Request): Promise<Response> {
+export async function subscribePush(repo: Repo, req: Request, sessionHash: string | null = null): Promise<Response> {
   const trusted = await trustedPushDevice(repo, req);
   const b = await readJson<{ endpoint?: unknown; keys?: { p256dh?: unknown; auth?: unknown }; device_label?: unknown }>(req);
   const endpoint = str(b.endpoint, "endpoint", 1000);
@@ -49,11 +58,11 @@ export async function subscribePush(repo: Repo, req: Request): Promise<Response>
   const label = str(b.device_label, "device_label", 60, { optional: true }) || null;
   await repo.db
     .prepare(
-      `INSERT INTO push_subscriptions (id, endpoint, p256dh, auth, device_label, created_at) VALUES (?, ?, ?, ?, ?, ?)
+      `INSERT INTO push_subscriptions (id, endpoint, p256dh, auth, device_label, created_at, session_hash) VALUES (?, ?, ?, ?, ?, ?, ?)
        ON CONFLICT(endpoint) DO UPDATE SET p256dh = excluded.p256dh, auth = excluded.auth, device_label = excluded.device_label,
-         last_error = NULL, last_error_at = NULL, fail_count = 0`,
+         last_error = NULL, last_error_at = NULL, fail_count = 0, session_hash = excluded.session_hash`,
     )
-    .bind(ulid(), endpoint, p256dh, auth, label, new Date().toISOString())
+    .bind(ulid(), endpoint, p256dh, auth, label, new Date().toISOString(), sessionHash)
     .run();
   // Hand out the device cookie once (the caller passed the fresh check); keep an existing one.
   return json({ ok: true }, 200, trusted ? {} : { "Set-Cookie": await pushDeviceCookie(repo) });
@@ -206,8 +215,14 @@ export async function getSettings(repo: Repo): Promise<Response> {
 
 const HHMM = /^([01]\d|2[0-3]):[0-5]\d$/;
 
-export async function putSettings(repo: Repo, req: Request): Promise<Response> {
+export async function putSettings(repo: Repo, req: Request, session?: Session): Promise<Response> {
   const b = await readJson<Record<string, unknown>>(req);
+  // Raising the AI budget needs a fresh Face ID or password check: otherwise a stolen session could lift the cap and
+  // spend up to the maximum. Lowering it, or saving the same value, needs nothing.
+  if (b.ai_budget_usd !== undefined && session) {
+    const current = Number((await getSettingsMap(repo.db)).get("ai_budget_usd") ?? DEFAULT_AI_BUDGET_USD);
+    if (Number(b.ai_budget_usd) > current) requireFresh(session);
+  }
   for (const k of USER_SETTING_KEYS) {
     const v = b[k];
     if (v === undefined) continue;
@@ -339,7 +354,9 @@ export async function getHealth(repo: Repo): Promise<Response> {
     db.prepare("SELECT COUNT(*) AS n FROM events WHERE type = 'push_failed' AND at >= ?").bind(week).first<{ n: number }>(),
     db.prepare("SELECT COUNT(*) AS n FROM events WHERE type = 'model_error' AND at >= ?").bind(week).first<{ n: number }>(),
     db.prepare("SELECT COUNT(*) AS n FROM push_subscriptions").first<{ n: number }>(),
-    db.prepare("SELECT COUNT(*) AS n FROM items i WHERE NOT EXISTS (SELECT 1 FROM capture_vectors v WHERE v.item_id = i.id)").first<{ n: number }>(),
+    // Same scope as the cron that fills them (worker/vectors.ts): items from a note. Items made from a form or by a
+    // trigger have no note to embed, so counting them showed a "waiting" number that never went down.
+    db.prepare("SELECT COUNT(*) AS n FROM items i JOIN captures c ON c.id = i.capture_id WHERE NOT EXISTS (SELECT 1 FROM capture_vectors v WHERE v.capture_id = i.capture_id)").first<{ n: number }>(),
     // Devices whose last attempt failed (a success resets fail_count).
     db.prepare("SELECT device_label, last_error FROM push_subscriptions WHERE fail_count > 0 ORDER BY last_error_at DESC LIMIT 1").first<{ device_label: string | null; last_error: string | null }>(),
     db.prepare("SELECT at, payload_json FROM events WHERE type = 'push_gone' AND at >= ? ORDER BY at DESC LIMIT 1").bind(week).first<{ at: string; payload_json: string | null }>(),

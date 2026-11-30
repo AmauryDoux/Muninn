@@ -134,3 +134,22 @@ export async function healPush(vapid: string | null): Promise<PushState> {
     return state;
   }
 }
+
+/**
+ * Signing out: this browser stops getting pushes. Returns its endpoint so the server can forget it too (older
+ * subscriptions aren't linked to a sign-in), then drops the browser's own subscription. Never throws: sign-out must
+ * go ahead even if the service worker is unavailable.
+ */
+export async function signOutPush(): Promise<string | null> {
+  try {
+    if (!supported()) return null;
+    const reg = await navigator.serviceWorker.getRegistration();
+    const sub = await reg?.pushManager.getSubscription();
+    if (!sub) return null;
+    const endpoint = sub.endpoint;
+    await sub.unsubscribe().catch(() => {});
+    return endpoint;
+  } catch {
+    return null;
+  }
+}

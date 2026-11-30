@@ -40,3 +40,20 @@ describe("vector maintenance", () => {
     expect(upsert).toHaveBeenCalledTimes(1);
   });
 });
+
+describe("health: items waiting for search", () => {
+  it("counts only what the cron can embed, and reaches zero once it has", async () => {
+    const { env, cipher } = await setup();
+    // An item made from a form has no note: the cron never embeds it, so it must not show as waiting forever.
+    await env.DB.prepare("INSERT INTO items (id, capture_id, kind, title_enc, status, created_at, updated_at) VALUES ('I2', NULL, 'note', ?, 'open', 'x', 'x')")
+      .bind(await cipher.encrypt("Dishwasher warranty", "items:I2:title"))
+      .run();
+    const { Repo } = await import("../worker/repo");
+    const { getHealth } = await import("../worker/routes/misc");
+    const repo = new Repo(env, cipher, "UTC");
+    const waiting = async () => ((await (await getHealth(repo)).json()) as { search: { items_without_vector: number } }).search.items_without_vector;
+    expect(await waiting()).toBe(1);
+    await maintainVectors(env, cipher, async () => new Float32Array(768).fill(0.1));
+    expect(await waiting()).toBe(0);
+  });
+});

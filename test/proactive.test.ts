@@ -11,7 +11,9 @@ import { setSetting } from "../worker/lib/settings";
 import { vapidKeysMatch } from "../worker/lib/webpush";
 import { Repo } from "../worker/repo";
 import { addFactSmart } from "../worker/engine";
-import { checkPush, getHealth, getSettings, putSettings, testPush } from "../worker/routes/misc";
+import { checkPush, getHealth, getSettings, putSettings, subscribePush, testPush, trustedPushDevice } from "../worker/routes/misc";
+import { createSession, handleAuth } from "../worker/auth";
+import { sha256b64url } from "../worker/lib/crypto";
 import { runScheduled } from "../worker/scheduled";
 import { makeD1 } from "./d1-shim";
 
@@ -226,6 +228,27 @@ describe("cron: proactive pushes", () => {
     expect(sent.map((p) => p.tag)).toEqual(expect.arrayContaining(["brief", "event-ev1"]));
     expect(JSON.stringify(sent)).not.toMatch(/Dentist/);
   });
+
+  it("hides titles from arrival nudges too", async () => {
+    const { createToken, shortcutArrive } = await import("../worker/routes/tokens");
+    const mk = await createToken(repo, new Request("https://m.test/api/tokens", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ scope: "nudge" }) }));
+    const nudge = ((await mk.json()) as { token: string }).token;
+    await env.DB.prepare("INSERT INTO items (id, kind, title_enc, status, place_hint, created_at, updated_at) VALUES ('01J0000000000000000000000P', 'task', ?, 'open', 'pharmacy', 'x', 'x')")
+      .bind(await repo.cipher.encrypt("Pick up prescription", "items:01J0000000000000000000000P:title"))
+      .run();
+    const arrive = () => shortcutArrive(env, new Request("https://m.test/api/shortcut/arrive", { method: "POST", headers: { Authorization: `Bearer ${nudge}`, "Content-Type": "text/plain" }, body: "pharmacy" }), repo.cipher);
+    await setSetting(env.DB, "push_titles", "0");
+    await arrive();
+    const hidden = sent.filter((p) => p.tag === "arrival");
+    expect(hidden).toHaveLength(1);
+    expect(hidden[0].body).toBe("1 thing to do here");
+    expect(JSON.stringify(sent)).not.toMatch(/prescription/);
+    // With titles allowed (and the 2-hour cooldown cleared), the title is shown.
+    await setSetting(env.DB, "push_titles", "1");
+    await env.DB.prepare("DELETE FROM events WHERE nudge_type = 'arrival'").run();
+    await arrive();
+    expect(sent.filter((p) => p.tag === "arrival")[1].body).toBe("Pick up prescription");
+  });
 });
 
 describe("push diagnostics", () => {
@@ -308,5 +331,82 @@ describe("notification switch: device cookie", () => {
     expect(await trustedPushDevice(repo, sub())).toBe(false);
     const other = new Repo(env, await Cipher.fromSecret(toB64(crypto.getRandomValues(new Uint8Array(32)))), TZ);
     expect(await trustedPushDevice(other, sub(cookie))).toBe(false);
+  });
+});
+
+describe("signing out stops notifications", () => {
+  const authCall = async (path: string, cookie: string, body: unknown = {}, method = "POST") => {
+    const r = new Request(`https://m.test${path}`, { method, headers: { "Content-Type": "application/json", Origin: "https://m.test", Cookie: cookie }, body: method === "DELETE" ? undefined : JSON.stringify(body) });
+    return (await handleAuth(env, r, path, repo.cipher))!;
+  };
+  const newSession = async () => (await createSession(env, new Request("https://m.test/"))).split(";")[0];
+  const hashOf = (cookie: string) => sha256b64url(cookie.split("=")[1]);
+  const subscribeAs = async (cookie: string, endpoint: string) =>
+    subscribePush(
+      repo,
+      new Request("https://m.test/api/push/subscribe", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ endpoint, keys: { p256dh: toB64(device.ua.getPublicKey()), auth: toB64(device.auth) } }),
+      }),
+      await hashOf(cookie),
+    );
+  const endpoints = async () => (await env.DB.prepare("SELECT endpoint FROM push_subscriptions ORDER BY endpoint").all<{ endpoint: string }>()).results.map((r) => r.endpoint);
+
+  it("sign out removes this sign-in's device, and an older one named by endpoint, and clears the device cookie", async () => {
+    const a = await newSession();
+    const b = await newSession();
+    await subscribeAs(a, "https://web.push.apple.com/a");
+    await subscribeAs(b, "https://web.push.apple.com/b");
+    const r = await authCall("/api/auth/logout", a, { endpoint: "https://web.push.apple.com/x" }); // x: subscribed before sign-ins were recorded
+    expect(r.status).toBe(200);
+    expect(await endpoints()).toEqual(["https://web.push.apple.com/b"]);
+    expect(r.headers.getSetCookie()).toEqual(expect.arrayContaining([expect.stringMatching(/^muninn_push=; Path=\/api\/push;.*Max-Age=0$/)]));
+  });
+
+  it("signing out one session from the list stops that device's notifications", async () => {
+    const a = await newSession();
+    const b = await newSession();
+    await subscribeAs(b, "https://web.push.apple.com/b");
+    await env.DB.prepare("UPDATE sessions SET reauth_at = ?").bind(new Date().toISOString()).run();
+    expect((await authCall(`/api/auth/sessions/${await hashOf(b)}`, a, undefined, "DELETE")).status).toBe(200);
+    expect(await endpoints()).toEqual(["https://web.push.apple.com/x"]);
+  });
+
+  it("sign out everywhere removes every device and voids every device cookie", async () => {
+    const a = await newSession();
+    const cookie = (await subscribeAs(a, "https://web.push.apple.com/a")).headers.get("Set-Cookie")!.split(";")[0];
+    const probe = new Request("https://m.test/api/push/subscribe", { headers: { Cookie: cookie } });
+    expect(await trustedPushDevice(repo, probe)).toBe(true);
+    expect((await authCall("/api/auth/logout-all", a)).status).toBe(200);
+    expect(await endpoints()).toEqual([]);
+    expect(await trustedPushDevice(repo, probe)).toBe(false);
+    // A cookie handed out after that works again.
+    const c = await newSession();
+    const fresh = (await subscribeAs(c, "https://web.push.apple.com/c")).headers.get("Set-Cookie")!.split(";")[0];
+    expect(await trustedPushDevice(repo, new Request("https://m.test/", { headers: { Cookie: fresh } }))).toBe(true);
+  });
+
+  it("a password change signs out the other sessions and their devices, and keeps this one", async () => {
+    const a = await newSession();
+    const b = await newSession();
+    await subscribeAs(a, "https://web.push.apple.com/a");
+    await subscribeAs(b, "https://web.push.apple.com/b");
+    await env.DB.prepare("UPDATE sessions SET reauth_at = ?").bind(new Date().toISOString()).run();
+    const r = await authCall("/api/auth/password", a, { username: "owner", password: "Correct-Horse-Battery-9" });
+    expect(r.status).toBe(200);
+    expect((await env.DB.prepare("SELECT id_hash FROM sessions").all<{ id_hash: string }>()).results.map((x) => x.id_hash)).toEqual([await hashOf(a)]);
+    // b's device goes; a's stays, and so does the older one nobody can attribute.
+    expect(await endpoints()).toEqual(["https://web.push.apple.com/a", "https://web.push.apple.com/x"]);
+  });
+
+  it("raising the AI budget needs a fresh check; lowering it does not", async () => {
+    const put = (v: string, reauthAt: Date) =>
+      putSettings(repo, new Request("https://m.test/api/settings", { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ ai_budget_usd: v }) }), { idHash: "h", reauthAt });
+    const stale = new Date(Date.now() - 3600_000);
+    await expect(put("50", stale)).rejects.toMatchObject({ status: 403, code: "reauth_required" });
+    expect((await put("1", stale)).status).toBe(200);
+    expect((await put("2", new Date())).status).toBe(200);
+    await expect(put("2.5", stale)).rejects.toMatchObject({ code: "reauth_required" });
   });
 });

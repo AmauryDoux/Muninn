@@ -254,6 +254,17 @@ async function takeChallenge(env: Env, cipher: Cipher, req: Request, purpose: st
 
 const clearChallenge = cookie(CHALLENGE_COOKIE, "", 0);
 
+/**
+ * The session cookie and the notification device cookie (PUSH_DEVICE_COOKIE in routes/misc.ts), both cleared. The
+ * device cookie is scoped to /api/push, but a Set-Cookie with the same name and Path clears it from any response.
+ */
+function signedOutCookies(): Headers {
+  const h = new Headers();
+  h.append("Set-Cookie", cookie(COOKIE, "", 0));
+  h.append("Set-Cookie", "muninn_push=; Path=/api/push; HttpOnly; Secure; SameSite=Strict; Max-Age=0");
+  return h;
+}
+
 function rp(req: Request) {
   const url = new URL(req.url);
   return { rpID: url.hostname, origin: url.origin };
@@ -324,7 +335,10 @@ export async function handleAuth(env: Env, req: Request, path: string, cipher: C
     const ok = await checkPassword(env, cipher, str(body.username, "username", 64), str(body.password, "password", 500));
     if (!ok) throw new HttpError(401, "bad_credentials");
     await clearAttempts(env, cipher, req);
-    return json({ ok: true }, 200, { "Set-Cookie": await createSession(env, req) });
+    const setCookie = await createSession(env, req);
+    // Passwords are the method that can be guessed or phished, so this sign-in must be announced like the others.
+    await notifySignIn(env, cipher, req, "password");
+    return json({ ok: true }, 200, { "Set-Cookie": setCookie });
   }
 
   if (path === "/api/auth/passkey/login/options" && req.method === "POST") {
@@ -472,6 +486,12 @@ export async function handleAuth(env: Env, req: Request, path: string, cipher: C
   if (path.startsWith("/api/auth/passkeys/") && req.method === "DELETE") {
     requireFresh(session);
     const id = decodeURIComponent(path.slice("/api/auth/passkeys/".length));
+    // With password sign-in off, the last passkey is the only way in: removing it would lock the owner out for good
+    // (only a manual database reset gets back in). Same rule as turning password sign-in off without a passkey.
+    if (await passwordLoginOff(db)) {
+      const others = await db.prepare("SELECT COUNT(*) AS n FROM passkeys WHERE id != ?").bind(id).first<{ n: number }>();
+      if (!others?.n) throw new HttpError(409, "last_passkey", "This is your only way to sign in. Turn password sign-in back on, or add another passkey, first.");
+    }
     await db.prepare("DELETE FROM passkeys WHERE id = ?").bind(id).run();
     return json({ ok: true });
   }
@@ -484,6 +504,9 @@ export async function handleAuth(env: Env, req: Request, path: string, cipher: C
       db.prepare("INSERT OR REPLACE INTO settings (key, value) VALUES ('username', ?)").bind(cred.username),
       db.prepare("INSERT OR REPLACE INTO settings (key, value) VALUES ('password_verifier', ?)").bind(await passwordVerifier(cipher, cred.username, cred.password)),
       db.prepare("DELETE FROM settings WHERE key = 'passphrase_verifier'"),
+      // A new password usually means the old one may be known: every other sign-in ends, with its notifications.
+      db.prepare("DELETE FROM push_subscriptions WHERE session_hash IS NOT NULL AND session_hash != ?").bind(session.idHash),
+      db.prepare("DELETE FROM sessions WHERE id_hash != ?").bind(session.idHash),
     ]);
     return json({ ok: true, username: cred.username });
   }
@@ -513,7 +536,8 @@ export async function handleAuth(env: Env, req: Request, path: string, cipher: C
     requireFresh(session);
     const id = path.slice("/api/auth/sessions/".length);
     if (!/^[A-Za-z0-9_-]{20,100}$/.test(id)) throw new HttpError(400, "bad_request");
-    await db.prepare("DELETE FROM sessions WHERE id_hash = ?").bind(id).run();
+    // That sign-in's notifications stop too: a device you sign out must not keep getting your reminders.
+    await db.batch([db.prepare("DELETE FROM push_subscriptions WHERE session_hash = ?").bind(id), db.prepare("DELETE FROM sessions WHERE id_hash = ?").bind(id)]);
     return json({ ok: true });
   }
 
@@ -531,15 +555,28 @@ export async function handleAuth(env: Env, req: Request, path: string, cipher: C
   }
 
   if (path === "/api/auth/logout" && req.method === "POST") {
-    await db.prepare("DELETE FROM sessions WHERE id_hash = ?").bind(session.idHash).run();
-    return json({ ok: true }, 200, { "Set-Cookie": cookie(COOKIE, "", 0) });
+    // Signing out turns this browser's notifications off as well: by the sign-in that made them and, for devices
+    // subscribed before that was recorded, by the endpoint the app sends.
+    const body = await readJson<{ endpoint?: unknown }>(req).catch(() => ({}) as { endpoint?: unknown });
+    const endpoint = typeof body.endpoint === "string" && body.endpoint.length <= 1000 ? body.endpoint : null;
+    await db.batch([
+      db.prepare("DELETE FROM push_subscriptions WHERE session_hash = ? OR endpoint = ?").bind(session.idHash, endpoint),
+      db.prepare("DELETE FROM sessions WHERE id_hash = ?").bind(session.idHash),
+    ]);
+    return json({ ok: true }, 200, signedOutCookies());
   }
 
   if (path === "/api/auth/logout-all" && req.method === "POST") {
     const v = (await sessionVersion(db)) + 1;
-    await setSetting(db, "session_version", String(v));
-    await db.prepare("DELETE FROM sessions").run();
-    return json({ ok: true }, 200, { "Set-Cookie": cookie(COOKIE, "", 0) });
+    const pv = Number((await getSetting(db, "push_device_version")) ?? "1") + 1;
+    await db.batch([
+      db.prepare("INSERT OR REPLACE INTO settings (key, value) VALUES ('session_version', ?)").bind(String(v)),
+      // Every device stops getting pushes, and no browser can turn them back on without a new sign-in and Face ID.
+      db.prepare("INSERT OR REPLACE INTO settings (key, value) VALUES ('push_device_version', ?)").bind(String(pv)),
+      db.prepare("DELETE FROM push_subscriptions"),
+      db.prepare("DELETE FROM sessions"),
+    ]);
+    return json({ ok: true }, 200, signedOutCookies());
   }
 
   return null;
