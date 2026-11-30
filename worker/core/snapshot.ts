@@ -23,10 +23,12 @@ export const SNAPSHOT_TABLES = [
   "files",
   "google_accounts",
   "google_calendars",
+  "chat_messages",
+  "chat_actions",
 ] as const;
 
 /** Settings that are only transient state. */
-const SKIP_SETTING = /^(challenge:|brief:|gstate:|cron_last_run$)/;
+const SKIP_SETTING = /^(challenge:|brief:|gstate:|cron_last_run$)/; // chat_summary is kept: it belongs with chat_messages
 
 export interface Snapshot {
   format: "muninn-snapshot";

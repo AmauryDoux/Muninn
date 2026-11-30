@@ -82,6 +82,11 @@ async function resolveMention(
 export interface CaptureOptions {
   /** From a capture-only token (iOS Shortcut): questions are saved as notes, never answered. */
   captureOnly?: boolean;
+  /**
+   * From the conversation: the assistant already decided this is something to save, so it is never answered as a
+   * question. Unlike captureOnly, it may still add to a matching open item.
+   */
+  saveOnly?: boolean;
 }
 
 export async function handleCapture(repo: Repo, req: Request, tz: string, opts: CaptureOptions = {}): Promise<Response> {
@@ -90,16 +95,28 @@ export async function handleCapture(repo: Repo, req: Request, tz: string, opts: 
   if (!text) throw new HttpError(400, "empty");
   const source = body.source === "voice" ? "voice" : "text";
   const clientId = body.client_id == null ? null : str(body.client_id, "client_id", 64);
+  return json(await captureNote(repo, { text, source, clientId, capturedAt: body.captured_at }, tz, opts));
+}
 
+export interface NoteInput {
+  text: string;
+  source: "text" | "voice";
+  clientId: string | null;
+  capturedAt?: unknown;
+}
+
+// The capture pipeline without HTTP: the capture box, the Shortcut and the conversation's save_note all come here.
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+export async function captureNote(repo: Repo, { text, source, clientId, capturedAt }: NoteInput, tz: string, opts: CaptureOptions = {}): Promise<Record<string, any>> {
   if (clientId) {
     const dup = await repo.db
       .prepare("SELECT i.* FROM captures c JOIN items i ON i.capture_id = c.id WHERE c.client_id = ?")
       .bind(clientId)
       .first<ItemRow>();
-    if (dup) return json({ type: "capture", item: (await repo.itemViews([dup]))[0], question: null, duplicate: true });
+    if (dup) return { type: "capture", item: (await repo.itemViews([dup]))[0], question: null, duplicate: true };
   }
 
-  const now = captureTime(body.captured_at, new Date());
+  const now = captureTime(capturedAt, new Date());
   const people = await repo.people();
   const factKeys = await repo.activeFactKeys();
   const nameOf = (id: string | null) => people.find((p) => p.id === id)?.name ?? "me";
@@ -131,25 +148,25 @@ export async function handleCapture(repo: Repo, req: Request, tz: string, opts: 
     model = null;
   }
 
-  if (!aiError && out && out.intent === "capture" && !out.capture && !opts.captureOnly) aiError = "The model returned no capture.";
+  if (!aiError && out && out.intent === "capture" && !out.capture && !opts.captureOnly && !opts.saveOnly) aiError = "The model returned no capture.";
   if (!aiError && !out && model) aiError = "The model declined to read this note.";
 
-  if (opts.captureOnly && out && out.intent !== "capture") {
+  if ((opts.captureOnly || opts.saveOnly) && out && out.intent !== "capture") {
     // A token may only add. A question ("what did my wife ask me?") is kept as a note instead of being answered,
-    // so a leaked token can never read anything back.
+    // so a leaked token can never read anything back. From the conversation, the assistant already chose to save.
     out = { ...out, intent: "capture", recall: null, capture: null };
   }
   if (out?.intent === "recall" && out.recall) {
-    return json({ type: "answer", ...(await recall(repo, text, out.recall, people, now, tz)) });
+    return { type: "answer", ...(await recall(repo, text, out.recall, people, now, tz)) };
   }
   if (out?.intent === "advice") {
-    return json({ type: "answer", ...(await advise(repo, text, people, now, tz)) });
+    return { type: "answer", ...(await advise(repo, text, people, now, tz)) };
   }
   // The parser failed or gave nothing usable, and the note reads like a question: answer it from the open list
   // rather than saving "What have I got to do today" as a to-do. Nothing is saved.
-  if (!opts.captureOnly && !out?.capture && looksLikeQuestion(text)) {
+  if (!opts.captureOnly && !opts.saveOnly && !out?.capture && looksLikeQuestion(text)) {
     const ans = await recall(repo, text, fallbackRecall(text), people, now, tz);
-    return json({ type: "answer", ...ans, ai_error: ("ai_error" in ans && ans.ai_error) || aiError });
+    return { type: "answer", ...ans, ai_error: ("ai_error" in ans && ans.ai_error) || aiError };
   }
 
   const cap: CaptureOut = out?.capture ?? {
@@ -272,7 +289,7 @@ export async function handleCapture(repo: Repo, req: Request, tz: string, opts: 
 
   const row = (await repo.getItemRow(itemId))!;
   const extraRows = (await Promise.all(alsoItems.map((id) => repo.getItemRow(id)))).filter((x) => x !== null);
-  return json({
+  return {
     type: "capture",
     item: (await repo.itemViews([row]))[0],
     also: await repo.itemViews(extraRows),
@@ -280,7 +297,7 @@ export async function handleCapture(repo: Repo, req: Request, tz: string, opts: 
     ai_error: aiError,
     capture_id: captureId,
     updated,
-  });
+  };
 }
 
 const RELATED_MAX = 5;
@@ -448,7 +465,7 @@ export async function revertUpdate(repo: Repo, req: Request, captureId: string, 
   return json({ item: (await repo.itemViews([row]))[0] });
 }
 
-function toAnswerItems(views: Awaited<ReturnType<Repo["itemViews"]>>, tz: string): AnswerItem[] {
+export function toAnswerItems(views: Awaited<ReturnType<Repo["itemViews"]>>, tz: string): AnswerItem[] {
   const fmt = (iso: string | null) => (iso ? civilToIso(civilOf(new Date(iso), tz)) : null);
   return views.map((v) => ({
     id: v.id,
@@ -484,7 +501,7 @@ export interface Because {
 }
 
 /** On-demand advice, grounded in the profile (facts, people), the people asked about, and the closest notes. */
-async function advise(repo: Repo, question: string, people: Person[], now: Date, tz: string) {
+export async function advise(repo: Repo, question: string, people: Person[], now: Date, tz: string) {
   const byId = new Map(people.map((p) => [p.id, p]));
   const { results } = await repo.db
     .prepare("SELECT id, subject_type, subject_id, key, value_enc, created_at FROM facts WHERE active = 1 AND subject_type != 'thing' ORDER BY created_at DESC LIMIT 150")

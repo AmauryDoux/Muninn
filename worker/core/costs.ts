@@ -7,10 +7,15 @@ export const PRICES: Record<string, { input: number; output: number }> = {
   "claude-opus-5-5": { input: 4, output: 20 },
 };
 
-export function estimateUsd(model: string, inputTokens: number, outputTokens: number): number | null {
+/** Prompt caching: reads cost 0.1x the input price, 5-minute cache writes 1.25x. `inputTokens` excludes both. */
+export const CACHE_READ_FACTOR = 0.1;
+export const CACHE_WRITE_FACTOR = 1.25;
+
+export function estimateUsd(model: string, inputTokens: number, outputTokens: number, cacheRead = 0, cacheWrite = 0): number | null {
   const p = PRICES[model];
   if (!p) return null;
-  return (inputTokens * p.input + outputTokens * p.output) / 1_000_000;
+  const input = inputTokens + cacheRead * CACHE_READ_FACTOR + cacheWrite * CACHE_WRITE_FACTOR;
+  return (input * p.input + outputTokens * p.output) / 1_000_000;
 }
 
 export interface UsageRow {

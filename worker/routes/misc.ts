@@ -437,6 +437,8 @@ export async function buildExport(repo: Repo) {
   const places = await decNamed("places", (await db.prepare("SELECT * FROM places").all<Record<string, string | null>>()).results);
   const { results: events } = await db.prepare("SELECT id, at, type, item_id, nudge_type, payload_json FROM events ORDER BY at").all();
   const settings = await getSettingsMap(db);
+  const { results: chatRows } = await db.prepare("SELECT id, role, text_enc, created_at FROM chat_messages ORDER BY id").all<{ id: string; role: string; text_enc: string; created_at: string }>();
+  const chatSummary = settings.get("chat_summary");
   return {
     format: "muninn-export",
     version: 2,
@@ -478,5 +480,9 @@ export async function buildExport(repo: Repo) {
     tips,
     patterns,
     events,
+    chat: {
+      summary: chatSummary ? await c.decrypt(chatSummary, "chat_summary").catch(() => null) : null,
+      messages: await Promise.all(chatRows.map(async (m) => ({ id: m.id, role: m.role, created_at: m.created_at, text: await c.decrypt(m.text_enc, `chat_messages:${m.id}:text`) }))),
+    },
   };
 }
