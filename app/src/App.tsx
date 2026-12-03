@@ -137,6 +137,22 @@ function Main({ hasPasskey, onSignedOut, onPasskeyAdded }: { hasPasskey: boolean
   );
   const clearUnread = useCallback(() => setUnread(0), []);
 
+  // Anything changed anywhere (an item, a person, a fact, a tip, the chat): refresh what Today shows right away.
+  // While the app is open, refresh every few minutes too: the plan moves with the clock and the cron updates tips.
+  useEffect(() => {
+    const on = () => {
+      void loadItems();
+      void loadBrief();
+      void loadUnread();
+    };
+    window.addEventListener("muninn:changed", on);
+    const tick = setInterval(() => document.visibilityState === "visible" && on(), 5 * 60_000);
+    return () => {
+      window.removeEventListener("muninn:changed", on);
+      clearInterval(tick);
+    };
+  }, [loadItems, loadBrief, loadUnread]);
+
   // A typed name in a form may have created a person: reload the list everywhere.
   useEffect(() => {
     const on = () => void loadPeople();
@@ -182,6 +198,7 @@ function Main({ hasPasskey, onSignedOut, onPasskeyAdded }: { hasPasskey: boolean
     if (history.length > 1) history.back();
     else location.hash = "";
     loadItems();
+    loadBrief();
   };
 
   const counts = { overdue: brief?.overdue.length ?? 0, today: brief?.today.length ?? 0 };

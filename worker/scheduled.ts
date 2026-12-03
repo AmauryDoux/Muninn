@@ -56,8 +56,11 @@ export async function runScheduled(env: Env, now = new Date()): Promise<void> {
   const at = (h: number) => p.hour === h && p.minute < 5;
   if (at(3)) await job("patterns", () => refreshPatterns(repo, now, rs.tz));
   if (at(5)) await job("weather", () => refreshWeather(repo));
-  // The morning plan: from 6 AM, once a day (caught up on the next run if the 6 AM one was missed), before the brief.
-  if (await planDue(repo, now, rs.tz).catch(() => false)) await job("tips", () => refreshTips(repo, now, rs.tz, true, true));
+  // The planner: from 6 AM (caught up on the next run if the 6 AM one was missed, before the brief), then again when
+  // the data changed, at most every 90 minutes and 4 times a day.
+  // The plan's first run rewords tips too; a run because the data changed only plans again.
+  const due = await planDue(repo, now, rs.tz).catch(() => false as const);
+  if (due) await job("tips", () => refreshTips(repo, now, rs.tz, due === "first", due === "first" ? true : "again"));
   if (p.weekday === 0 && at(18)) await job("review", () => weeklyReviewPush(repo, rs, now));
   // Muninn talks first: a morning message, an evening check-in, a question after appointments.
   if (await talkEnabled(repo).catch(() => false)) {
@@ -234,6 +237,7 @@ async function housekeeping(env: Env, now: Date) {
     db.prepare("DELETE FROM settings WHERE key LIKE 'review:%' AND key < ?").bind(`review:${new Date(now.getTime() - 60 * 86400_000).toISOString().slice(0, 10)}`),
     db.prepare("DELETE FROM settings WHERE key LIKE 'brief:%' AND key < ?").bind(`brief:${new Date(now.getTime() - 3 * 86400_000).toISOString().slice(0, 10)}`),
     db.prepare("DELETE FROM settings WHERE key LIKE 'plan:%' AND key < ?").bind(`plan:${new Date(now.getTime() - 3 * 86400_000).toISOString().slice(0, 10)}`),
+    db.prepare("DELETE FROM settings WHERE key LIKE 'plan\\_runs:%' ESCAPE '\\' AND key < ?").bind(`plan_runs:${new Date(now.getTime() - 3 * 86400_000).toISOString().slice(0, 10)}`),
     ...expired.map((r) => db.prepare("DELETE FROM settings WHERE key = ?").bind(r.key)),
   ]);
   await pruneChat(db, now);

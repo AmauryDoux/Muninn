@@ -15,6 +15,7 @@ import { parseOpenMeteo, weatherSignals, type DayForecast } from "./core/seasona
 import { generateTips, rewordIsFaithful, selectTips, type Because, type RuleFeedback, type Step, type Tip, type TipInput, type TipItem } from "./core/tips";
 import { addDays, civilOf, civilToIso, localParts, startOfLocalDay } from "./core/time";
 import { getSetting, setSetting } from "./lib/settings";
+import { dataFingerprint } from "./lib/datarev";
 import { ulid } from "./lib/ulid";
 import type { ItemRow, Repo } from "./repo";
 
@@ -182,6 +183,10 @@ async function plannerData(repo: Repo, x: TipInput, tips: Tip[], now: Date, tz: 
 async function makePlan(repo: Repo, x: TipInput, tips: Tip[], now: Date, tz: string): Promise<StoredPlan | null> {
   const date = civilToIso(x.today);
   await setSetting(repo.db, "plan_tried", date);
+  await setSetting(repo.db, "plan_at", now.toISOString());
+  await setSetting(repo.db, "plan_fp", await dataFingerprint(repo.db));
+  const runsKey = `plan_runs:${date}`;
+  await setSetting(repo.db, runsKey, String(Number((await getSetting(repo.db, runsKey)) ?? "0") + 1));
   try {
     const { data, ids } = await plannerData(repo, x, tips, now, tz);
     const raw = await planDay(repo.env, plannerPrompt(data));
@@ -196,20 +201,34 @@ async function makePlan(repo: Repo, x: TipInput, tips: Tip[], now: Date, tz: str
 }
 
 /** Whether today's plan still has to be made: enabled, not tried today, and past 6 in the morning. */
-export async function planDue(repo: Repo, now: Date, tz: string): Promise<boolean> {
+/** The planner runs again when the data changed since its last run, at most this often and this many times a day. */
+export const REPLAN_AFTER_MS = 90 * 60_000;
+export const PLANS_PER_DAY = 4;
+
+/**
+ * Whether the planner should run now: the first run from 6 AM, then again when what it reads has changed since its
+ * last run (a new birthday, a gift idea, something done), at most every 90 minutes and 4 times a day.
+ */
+export async function planDue(repo: Repo, now: Date, tz: string): Promise<"first" | "again" | false> {
   if ((await getSetting(repo.db, "tips_enabled")) === "0" || (await getSetting(repo.db, "planner_ai")) === "0") return false;
-  if (localParts(now, tz).hour < 6) return false;
-  return (await getSetting(repo.db, "plan_tried")) !== civilToIso(civilOf(now, tz));
+  const p = localParts(now, tz);
+  if (p.hour < 6 || p.hour >= 22) return false;
+  const today = civilToIso(civilOf(now, tz));
+  if ((await getSetting(repo.db, "plan_tried")) !== today) return "first";
+  const runs = Number((await getSetting(repo.db, `plan_runs:${today}`)) ?? "1");
+  const at = Date.parse((await getSetting(repo.db, "plan_at")) ?? "");
+  if (runs >= PLANS_PER_DAY || (Number.isFinite(at) && now.getTime() - at < REPLAN_AFTER_MS)) return false;
+  return (await getSetting(repo.db, "plan_fp")) !== (await dataFingerprint(repo.db)) ? "again" : false;
 }
 
 /** Recompute candidate tips and store them. Cheap (no model) unless `reword` or `plan` is set. */
-export async function refreshTips(repo: Repo, now: Date, tz: string, reword: boolean, plan = false): Promise<void> {
+export async function refreshTips(repo: Repo, now: Date, tz: string, reword: boolean, plan: boolean | "again" = false): Promise<void> {
   const db = repo.db;
   const input = await tipInput(repo, now, tz);
   let candidates = generateTips(input);
   const date = civilToIso(input.today);
   let stored = await loadPlan(repo, date);
-  if (plan && !stored) stored = await makePlan(repo, input, candidates, now, tz);
+  if (plan === "again" || (plan && !stored)) stored = (await makePlan(repo, input, candidates, now, tz)) ?? stored;
   if (stored) {
     const facts = new Map(input.facts.map((f) => [f.id, f]));
     const items = new Map(input.items.map((i) => [i.id, i]));
@@ -260,6 +279,7 @@ export async function refreshTips(repo: Repo, now: Date, tz: string, reword: boo
     }
   }
   await setSetting(db, "tips_refreshed_at", iso);
+  await setSetting(db, "tips_fp", await dataFingerprint(db));
 }
 
 export interface TipView {
@@ -291,11 +311,14 @@ async function feedback(repo: Repo, now: Date): Promise<Record<string, RuleFeedb
   return out;
 }
 
-/** The tips to show now (at most `max`), refreshed when the stored set is older than 6 hours. */
+/** The tips to show now (at most `max`), refreshed when the data changed or the stored set is older than 6 hours. */
 export async function currentTips(repo: Repo, now: Date, tz: string, max = 3): Promise<TipView[]> {
   if ((await getSetting(repo.db, "tips_enabled")) === "0") return [];
   const last = await getSetting(repo.db, "tips_refreshed_at");
-  if (!last || now.getTime() - Date.parse(last) > 6 * 3600_000) await refreshTips(repo, now, tz, false);
+  // Recomputed (by code, no model) when anything they are built from changed, and at least every 6 hours.
+  if (!last || now.getTime() - Date.parse(last) > 6 * 3600_000 || (await getSetting(repo.db, "tips_fp")) !== (await dataFingerprint(repo.db))) {
+    await refreshTips(repo, now, tz, false);
+  }
   const today = civilToIso(civilOf(now, tz));
   const { results } = await repo.db
     .prepare("SELECT * FROM tips WHERE status = 'active' AND (expires_on IS NULL OR expires_on >= ?) ORDER BY score DESC LIMIT 50")
