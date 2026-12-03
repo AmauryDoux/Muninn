@@ -303,13 +303,13 @@ ul.list { list-style: none; padding: 0; margin: 0; }
 .tips::-webkit-scrollbar { display: none; }
 .tip { flex: 0 0 86%; scroll-snap-align: start; margin: 0; display: flex; flex-direction: column; }
 .tips .tip:only-child { flex-basis: 100%; }
-.tip .kicker { display: flex; align-items: center; gap: 6px; font-size: 12px; font-weight: 800; letter-spacing: 0.08em; text-transform: uppercase; color: var(--indigo); }
+.tip .kicker, .plan .kicker { display: flex; align-items: center; gap: 6px; font-size: 12px; font-weight: 800; letter-spacing: 0.08em; text-transform: uppercase; color: var(--indigo); }
 .tip .t { font-size: 17px; font-weight: 700; margin: 6px 0 4px; }
 .tip .b { color: var(--muted); font-size: 15px; margin: 0; }
 .tip .row { margin-top: auto; padding-top: 12px; }
-.tip .steps { list-style: none; margin: 8px 0 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
-.tip .steps li { display: flex; flex-direction: column; gap: 1px; font-size: 15px; line-height: 1.35; }
-.tip .steps .when { font-size: 12px; font-weight: 700; letter-spacing: 0.02em; color: var(--indigo); }
+.tip .steps, .plan-sugg .steps { list-style: none; margin: 8px 0 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
+.tip .steps li, .plan-sugg .steps li { display: flex; flex-direction: column; gap: 1px; font-size: 15px; line-height: 1.35; }
+.tip .steps .when, .plan-sugg .steps .when { font-size: 12px; font-weight: 700; letter-spacing: 0.02em; color: var(--indigo); }
 .tip .steps li.idea .when { color: var(--muted); }
 
 /* ---------- life ---------- */
@@ -533,3 +533,26 @@ ol.steps {
 @media (prefers-reduced-motion: reduce) { .typing span { animation: none; opacity: 0.6; } }
 .card.action > p:first-child { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 6px; }
 .card.action > p:first-child .icon { align-self: center; flex: 0 0 auto; }
+
+/* ---------- day plan ---------- */
+.plan .kicker { margin-bottom: 6px; }
+.plan-list { margin: 0 -6px 8px; }
+.card.tight.plan-list { margin: 0 0 8px; }
+.plan-row { display: flex; align-items: flex-start; gap: 12px; padding: 8px 6px; color: var(--text); min-height: 44px; }
+.card.tight .plan-row { padding: 10px 14px; }
+.plan-row + .plan-row { border-top: 1px solid var(--stroke); }
+.plan-row.free { min-height: 0; font-size: 14px; }
+.plan-time { display: flex; flex-direction: column; flex: none; width: 78px; white-space: nowrap; font-size: 14px; font-variant-numeric: tabular-nums; }
+.plan-time .muted { font-size: 12px; }
+.plan-row .grow { display: flex; flex-direction: column; min-width: 0; gap: 2px; }
+.plan-title { display: inline-flex; align-items: center; gap: 6px; overflow-wrap: anywhere; }
+.plan-title.done { text-decoration: line-through; color: var(--muted); }
+.plan-row.k-event .plan-title { color: var(--indigo); }
+.plan-stop { font-size: 14px; color: var(--muted); padding-left: 22px; }
+.plan-stop::before { content: "\2022  "; }
+.plan-days { margin: 0 0 12px; flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; }
+.plan-days::-webkit-scrollbar { display: none; }
+.plan-days .chip { flex: none; color: var(--text); }
+.plan-sugg + .plan-sugg { margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--stroke); }
+.plan-sugg .t { font-weight: 600; margin: 0 0 6px; }
+.plan-row.past { opacity: 0.5; }

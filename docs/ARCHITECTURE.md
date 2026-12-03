@@ -62,3 +62,4 @@ All under `/api`, JSON, same-origin `Origin` required on writes.
 | `GET /google`, `POST /google/connect`, `POST /google/sync`, `PATCH /google/calendars/:id`, `DELETE /google/accounts/:id` | session | Linked Google accounts (read-only) |
 | `GET /google/callback` | single-use OAuth state | Google's redirect back after consent |
 | `GET /calendar?from=&to=` | session | Holidays, important dates, dated items and linked calendar events per local day (max 62 days) |
+| `GET /plan?date=` | session | A plan for one day (today to 14 days ahead): fixed blocks, tasks and errand runs fitted into free time, what didn't fit |

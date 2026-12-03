@@ -26,7 +26,7 @@ The v1 schema already has the hooks these need, so none of them should require a
 **v2**
 - Places: saved locations, errand grouping by store and route (Google Maps, quotas at $0).
 - Arrival nudges through an iOS Shortcuts automation that calls the Worker.
-- Planner for "plan my Saturday" (Sonnet 5.5).
+- ~~Planner for "plan my Saturday"~~ (built 2026-12-03 as day plans, by code instead of a model call).
 
 **Later (each opt-in, each revocable)**
 - Gmail read-only for return and bill deadlines; calendar read.

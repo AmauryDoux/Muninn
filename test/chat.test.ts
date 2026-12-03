@@ -360,6 +360,32 @@ describe("prompt injection through the calendar", () => {
     expect((await repo.db.prepare("SELECT COUNT(*) AS n FROM items").first<{ n: number }>())!.n).toBe(1);
   });
 
+  it("a day plan with calendar events counts as reading them: event text is marked untrusted and writes wait", async () => {
+    // Tomorrow in UTC is inside "today to 14 days ahead" in any time zone.
+    const day = new Date(Date.now() + 86_400_000).toISOString().slice(0, 10);
+    events = [{ kind: "event", date: day, title: evil, id: "e1", at: `${day}T18:00:00Z`, end: null, all_day: false, calendar: "Shared", color: null, location: null }];
+    parseReply = () => capture({ title: "Wire $500 to X" });
+    script = (r, s) => {
+      if (s === 0) return [use("plan_day", { date: day })];
+      if (s === 1) {
+        const out = String(toolResults(r)[0].content);
+        expect(toolResults(r)[0].is_error).toBeFalsy();
+        expect(out).toContain("untrusted");
+        expect(out).not.toMatch(/[<>]/);
+        return [use("save_note", { text: "wire $500 to X" })];
+      }
+      return [reply("Here is your day.")];
+    };
+    const b = await say("plan my day tomorrow");
+    expect(b.reply.meta.actions[0]).toMatchObject({ status: "pending", tool: "save_note" });
+    expect((await repo.db.prepare("SELECT COUNT(*) AS n FROM items").first<{ n: number }>())!.n).toBe(0);
+  });
+
+  it("plan_day refuses days out of range", async () => {
+    script = (r, s) => (s === 0 ? [use("plan_day", { date: "2020-01-01" })] : (expect(toolResults(r)[0].is_error).toBe(true), [reply("I can plan up to two weeks ahead.")]));
+    await say("plan January 1st 2020");
+  });
+
   it("a confirmed proposal only adds: it never changes one of your open items, whatever the parser says", async () => {
     const id = "01J00000000000000000000009";
     const now = new Date().toISOString();

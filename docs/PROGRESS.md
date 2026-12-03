@@ -1,5 +1,14 @@
 # Progress and decisions
 
+## 2026-12-03: plans your days
+
+- **Asked by the user:** Muninn should plan days, not only list tasks ("plan my Saturday"), as the first of the assistant features he picked (then calendar and email, then talking first).
+- **A plan is code, not a model call** (`worker/core/dayplan.ts`, pure): calendar events and items with a clock time stay where they are; then overdue tasks, tasks due that day, one errand run per kind of store (tasks with a place hint, grouped like the errand tip; 15 minutes of travel plus 15 per stop, only between 9:00 and 20:00) and at most 3 anytime tasks are fitted into the free time on a 15 minute grid. What does not fit is listed as "Didn't fit". So a plan is the same every time it is asked for, is instant and costs nothing.
+- **The planned day** runs from the start hour setting (default 9:00) to the start of quiet hours (default 22:00); for today, nothing is placed before now. Today up to 14 days ahead. A "this week" task can be pulled into any day of its window; notes and snoozed items stay out; tasks with no date fill free time only.
+- **Where it shows:** "Your day" on Today (what is left, Full plan, Tomorrow), a plan screen with a strip of the next 8 days (`#/plan/<date>`), "Plan this day" under the month calendar, and the chat tool `plan_day`, so "plan my Saturday" is answered from the same plan. `GET /api/plan?date=`.
+- **Security:** calendar event titles in a plan are third party text: `plan_day` returns them sanitised and marked untrusted, and reading them puts the turn in confirm mode, as `get_calendar` does. The plan itself never moves or creates anything.
+- **Next:** travel and packing, then acting in Google Calendar (create and move events, confirmed with a tap).
+
 ## 2026-12-03: an assistant that plans, not a to-do list
 
 - **Asked by the user:** "For the birthday it should have suggested a cake in the morning", "it feels like an AI to-do list", and "not only for birthdays, I want everything". Why it happened: the birthday rule only ever talked about gifts (even on the day itself), was a single tip for the whole three weeks (so "Got it" on day 12 hid the morning-of plan), ignored birthdays that live only on a linked calendar, and the one daily push went out at 12:30, too late for a morning cake. The chat had no list of upcoming dates and no instruction to anticipate.
