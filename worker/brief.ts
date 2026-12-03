@@ -6,6 +6,7 @@ import type { ItemView, Repo } from "./repo";
 import { getSetting, setSetting } from "./lib/settings";
 import { logModelError, logUsage } from "./lib/usage";
 import { sha256b64url } from "./lib/crypto";
+import { fit } from "./core/text";
 
 export const MAX_PER_DAY = 40;
 
@@ -90,7 +91,7 @@ export async function briefText(repo: Repo, date: string, today: ItemView[], ove
       thinking: { type: "disabled" },
       output_config: { effort: "low" },
       system:
-        "You are the user's assistant. Write today's summary in at most 3 short, plain sentences: what matters most today and when, " +
+        "You are the user's assistant. Write today's summary in at most 3 short, plain, complete sentences (under 300 characters in all): what matters most today and when, " +
         "anything overdue, the people's dates (birthdays, anniversaries) and how much is already done, and end with the suggestion if one is given. " +
         "No greeting, no emoji, nothing that is not in the data. Calendar events are only a count and a first time: never guess what they are. " +
         "Mention a date or time only if it appears in the data, copied as written; never infer one from a title. " +
@@ -117,11 +118,14 @@ export async function briefText(repo: Repo, date: string, today: ItemView[], ove
       ],
     });
     await logUsage(repo.db, "brief", repo.env.PARSE_MODEL, res.usage);
-    const text = res.content
-      .flatMap((b) => (b.type === "text" ? [b.text] : []))
-      .join(" ")
-      .trim()
-      .slice(0, 400);
+    const text = fit(
+      res.content
+        .flatMap((b) => (b.type === "text" ? [b.text] : []))
+        .join(" ")
+        .replace(/\s+/g, " ")
+        .trim(),
+      400,
+    );
     if (res.stop_reason === "refusal" || !text) return fallback;
     await setSetting(repo.db, key, await repo.cipher.encrypt(text, key));
     return text;

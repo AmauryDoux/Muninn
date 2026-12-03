@@ -1,5 +1,13 @@
 # Progress and decisions
 
+## 2026-12-03: updates reach the phone, and a polish pass
+
+- **Asked by the user:** the summary still didn't update after the last release, suggestions showed unfinished sentences, and the app needed a polish.
+- **The phone kept running the old version.** The installed app stays alive in the app switcher and almost never navigates, so the browser rarely checked for a new service worker; when one did take over, the open page kept the old code. `app/src/update.ts` now checks on every return to the app and every 30 minutes, and reloads once when a new version takes over (after you stop typing, if you are). Settings shows the version (commit and build time) at the bottom, to tell at a glance.
+- **Cut-off text.** The planner's suggestions were cut at a fixed length in the middle of a word, and its schema never told the model the limits. The schema now gives each field a length, and `fit()` (`worker/core/text.ts`) cuts anything still too long at the last full sentence, or at a word with an ellipsis. The summary line and suggestion pushes use it too.
+- **Suggestions stack instead of scrolling sideways.** The side-scroller always showed the next card half off the screen, which read as broken sentences. Now they are full width: the first one open, the others showing their title and first step until tapped.
+- **Smaller fixes:** the "0 today" line under the summary only shows when there is something to count ("3 due today", "1 overdue"); errand suggestions keep a store's own name ("2 errands at Target", "at Home Depot") and say "the pharmacy" for a kind of place, instead of "2 things need a target".
+
 ## 2026-12-03: everything follows the data
 
 - **Asked by the user:** after changing things in the app, the summary didn't update. "Everything should update all the time."

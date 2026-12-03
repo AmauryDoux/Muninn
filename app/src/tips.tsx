@@ -11,16 +11,18 @@ export function Tips({ tips, onChange }: { tips: Tip[]; onChange: () => void }) 
   if (!tips.length) return null;
   return (
     <div className="tips" aria-label="Suggestions">
-      {tips.map((t) => (
-        <TipCard key={t.id} tip={t} onChange={onChange} />
+      {tips.map((t, i) => (
+        <TipCard key={t.id} tip={t} onChange={onChange} open={i === 0} />
       ))}
     </div>
   );
 }
 
-function TipCard({ tip, onChange }: { tip: Tip; onChange: () => void }) {
+/** The first suggestion is shown whole; the others show their title and first step until tapped. */
+function TipCard({ tip, onChange, open: startOpen }: { tip: Tip; onChange: () => void; open: boolean }) {
   const [why, setWhy] = useState(false);
   const [gone, setGone] = useState(false);
+  const [open, setOpen] = useState(startOpen);
   const steps = tip.steps ?? [];
   async function act(action: "act" | "snooze" | "dismiss") {
     haptic();
@@ -33,10 +35,30 @@ function TipCard({ tip, onChange }: { tip: Tip; onChange: () => void }) {
     if (action === "act" && tip.item_id) location.hash = `#/item/${tip.item_id}`;
   }
   if (gone) return null;
+  const kicker = STEP_BODY.has(tip.rule) ? "Plan" : tip.rule === "assistant" ? "For you" : "Suggestion";
+  if (!open) {
+    const first = steps.find((x) => x.when !== "Idea");
+    return (
+      <button className="card tip compact" onClick={() => setOpen(true)} aria-expanded={false}>
+        <span className="kicker">
+          <Icon name="sparkle" size={14} /> {kicker}
+        </span>
+        <span className="t">{tip.wording ?? tip.title}</span>
+        {first ? (
+          <span className="b">
+            <b>{first.when}:</b> {first.text}
+          </span>
+        ) : (
+          <span className="b">{tip.body}</span>
+        )}
+        <Icon name="chevronRight" size={18} />
+      </button>
+    );
+  }
   return (
     <article className="card tip hero">
       <div className="kicker">
-        <Icon name="sparkle" size={14} /> {STEP_BODY.has(tip.rule) ? "Plan" : tip.rule === "assistant" ? "For you" : "Suggestion"}
+        <Icon name="sparkle" size={14} /> {kicker}
       </div>
       {!tip.wording && <p className="t">{tip.title}</p>}
       {(tip.wording || !STEP_BODY.has(tip.rule) || !steps.length) && <p className="b">{tip.wording ?? tip.body}</p>}

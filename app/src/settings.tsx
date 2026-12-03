@@ -7,6 +7,7 @@ import { Health } from "./health";
 import { Sessions } from "./sessions";
 import { Icon } from "./icons";
 import { disablePush, enablePush, healPush, signOutPush, type PushState } from "./push";
+import { BUILD } from "./update";
 
 /** Under the switch: what is true now on this device. */
 const HERE_TEXT: Record<PushState["kind"], string> = {
@@ -255,6 +256,7 @@ export function Settings({ onSignedOut }: { onSignedOut: () => void }) {
         <p className="muted small">Everything Muninn holds, as JSON. Search uses {s.vectorize ? "Vectorize" : "vectors stored in D1"}.</p>
         <button className="btn" onClick={download}>Export JSON</button>
       </section>
+      <p className="muted tiny center">Version {BUILD}</p>
     </div>
   );
 }

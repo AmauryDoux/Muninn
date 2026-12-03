@@ -1,4 +1,5 @@
 // Notification text. Pure: the cron passes decrypted titles only when the user allows titles in pushes.
+import { fit } from "./text";
 import { stepLine, type Step } from "./occasions";
 
 const MAX_TITLE = 60;
@@ -75,7 +76,7 @@ export function briefNotice(o: BriefParts): Notice {
   }
   if (o.dates?.count) lines.push(o.dates.titles?.length ? `Coming up: ${listTitles(o.dates.titles)}` : `${plural(o.dates.count, "date")} coming up`);
   // The suggestion leads: it is the one thing in the brief that asks for action this morning.
-  if (o.suggestion) lines.unshift(o.suggestion.length > 140 ? `${o.suggestion.slice(0, 139)}…` : o.suggestion);
+  if (o.suggestion) lines.unshift(fit(o.suggestion, 140));
   return { title: o.holiday || "Morning brief", body: lines.join("\n"), url: "/?view=brief", tag: "brief", badge: o.today + o.overdue };
 }
 
@@ -87,7 +88,7 @@ export function morningLine(title: string, step: Step): string {
 /** The daily suggestion: one tip, pushed once. Opens Today, where the tip can be acted on or dismissed. */
 export function tipNotice(o: { title: string | null; body: string | null }): Notice {
   if (!o.title) return { title: "Muninn", body: "A suggestion is waiting for you", url: "/", tag: "tip" };
-  return { title: clip(o.title), body: (o.body ?? "").slice(0, 240), url: "/", tag: "tip" };
+  return { title: clip(o.title), body: fit(o.body ?? "", 240), url: "/", tag: "tip" };
 }
 
 /** A heads-up before a calendar event. `at` is the local start ("09:30"), `minutes` how far away it is. */

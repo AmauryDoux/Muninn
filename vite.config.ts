@@ -2,8 +2,12 @@ import { defineConfig } from "vite";
 import react from "@vitejs/plugin-react";
 import { VitePWA } from "vite-plugin-pwa";
 
+// Which version the phone runs, shown in Settings: the commit in CI, else the build time.
+const BUILD = `${(process.env.GITHUB_SHA ?? "").slice(0, 7) || "local"} ${new Date().toISOString().slice(0, 16).replace("T", " ")} UTC`;
+
 export default defineConfig({
   root: "app",
+  define: { __BUILD__: JSON.stringify(BUILD) },
   publicDir: "public",
   build: { outDir: "../dist/client", emptyOutDir: true, sourcemap: false },
   server: {
