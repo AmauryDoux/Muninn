@@ -123,7 +123,7 @@ export type CaptureResult =
 
 export interface ChatAction {
   id: string;
-  tool: "save_note" | "update_item" | "remember";
+  tool: "save_note" | "update_item" | "remember" | "add_to_calendar" | "move_event";
   status: "pending" | "done" | "undone" | "dismissed" | "failed";
   label: string;
   reason?: string;
