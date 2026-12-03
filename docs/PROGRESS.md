@@ -1,5 +1,14 @@
 # Progress and decisions
 
+## 2026-12-03: everything follows the data
+
+- **Asked by the user:** after changing things in the app, the summary didn't update. "Everything should update all the time."
+- **Why it lagged:** the summary line only looked at today's and overdue tasks and stopped rewriting after 6 changes a day; suggestions were recomputed only every 6 hours; the planner ran once a morning; and closing an item, a Life form or a person screen didn't refresh Today.
+- **A data fingerprint** (`worker/lib/datarev.ts`): one query over items, facts, people, things and calendar syncs, no decryption. Suggestions are recomputed (by code, free) whenever it moves, and at least every 6 hours as before.
+- **The planner runs again** when the fingerprint moved since its last run, at most every 90 minutes and 4 times a day (6:00 to 22:00), still on the AI budget guard. Estimated extra cost: under $1 a month.
+- **The summary reads the whole day:** today's and overdue items, birthdays and other dates today, holidays, how many calendar events and when the first starts (never their titles), what's done today, and the top suggestion. Any change to that rewrites it on the next look, up to 40 times a day (Haiku, a fraction of a cent each); past that, or without AI, a summary written by code from the same data.
+- **The app refreshes itself:** every successful change (any write except sign-in, push setup, marking notifications seen and voice) raises one `muninn:changed` event per burst; Today reloads the summary, plan card, suggestions and list. Leaving any detail screen reloads them too, and while the app is open it refreshes every 5 minutes.
+
 ## 2026-12-03: Muninn talks first
 
 - **Asked by the user:** Muninn should start the conversation, like an assistant, instead of waiting to be asked.

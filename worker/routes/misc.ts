@@ -13,7 +13,7 @@ import { keepsNotice, recordNotice, unreadCount } from "../inbox";
 import { isAllowedPushEndpoint, sendPush, vapidKeysMatch } from "../lib/webpush";
 import { DEFAULT_NUDGE_SETTINGS, EVENT_LEADS, pushErrorText } from "../core/nudges";
 import type { ItemRow, Repo } from "../repo";
-import { briefText } from "../brief";
+import { briefText, type BriefExtras } from "../brief";
 import { daySummary, type DaySummary, type EventSource } from "../calendar";
 import { currentTips } from "../advice";
 
@@ -299,7 +299,6 @@ export async function getBrief(repo: Repo, rs: ReminderSettings, events?: EventS
     .prepare("SELECT id, subject_type, subject_id, key FROM facts WHERE active = 1 AND review_after IS NOT NULL AND review_after < ? LIMIT 1")
     .bind(now.toISOString())
     .first<{ id: string; subject_type: string; subject_id: string | null; key: string }>();
-  const text = await briefText(repo, civilToIso(today), g.today, g.overdue, rs.tz);
   let day: DaySummary | null = null;
   try {
     day = await daySummary(repo, now, rs.tz, events);
@@ -312,6 +311,22 @@ export async function getBrief(repo: Repo, rs: ReminderSettings, events?: EventS
   } catch (e) {
     console.warn("tips failed", e instanceof Error ? e.message : e);
   }
+  // The summary reads the whole day, so it is rewritten when any of it changes.
+  const done = await repo.db
+    .prepare("SELECT COUNT(*) AS n FROM items WHERE status = 'done' AND updated_at >= ? AND updated_at < ?")
+    .bind(dayStart.toISOString(), dayEnd.toISOString())
+    .first<{ n: number }>();
+  const evs = (day?.today ?? []).flatMap((e) => (e.kind === "event" ? [e] : []));
+  const timed = evs.filter((e) => !e.all_day && e.at).map((e) => e.at!).sort();
+  const hm = (iso: string) => new Intl.DateTimeFormat("en-GB", { timeZone: rs.tz, hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).format(new Date(iso));
+  const extras: BriefExtras = {
+    dates: (day?.today ?? []).flatMap((e) => (e.kind === "date" ? [e.title] : [])),
+    holidays: (day?.today ?? []).flatMap((e) => (e.kind === "holiday" ? [e.title] : [])),
+    events: { count: evs.length, first: timed.length ? hm(timed[0]) : null },
+    done: done?.n ?? 0,
+    suggestion: tips[0] ? (tips[0].wording ?? tips[0].title) : null,
+  };
+  const text = await briefText(repo, civilToIso(today), g.today, g.overdue, rs.tz, extras);
   return json({
     date: civilToIso(today),
     summary: text,

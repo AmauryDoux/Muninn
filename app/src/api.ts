@@ -18,6 +18,29 @@ export function setAuthHandlers(reauth: ReauthHandler, unauth: () => void) {
   onUnauth = unauth;
 }
 
+/** Calls that change nothing Today shows: sign-in, push setup, marking notifications seen, voice to text. */
+const NO_CHANGE = /^\/api\/(auth\/|push\/|inbox\/seen|transcribe|google\/connect)/;
+
+export function changesData(path: string): boolean {
+  return path.startsWith("/api/") && !NO_CHANGE.test(path);
+}
+
+let changeTimer: ReturnType<typeof setTimeout> | null = null;
+/**
+ * Something was saved, done, moved or edited: tell every screen (one event per burst of changes), so the summary,
+ * the plan and the suggestions follow at once.
+ */
+function announceChange() {
+  // Typed loosely: this file is also compiled against the Workers types, where dispatchEvent takes other events.
+  const target = globalThis as unknown as { dispatchEvent?: (e: Event) => boolean };
+  if (typeof target.dispatchEvent !== "function") return;
+  if (changeTimer) clearTimeout(changeTimer);
+  changeTimer = setTimeout(() => {
+    changeTimer = null;
+    target.dispatchEvent?.(new Event("muninn:changed"));
+  }, 300);
+}
+
 export async function api<T = unknown>(path: string, init: { method?: string; body?: unknown; raw?: BodyInit; contentType?: string } = {}, retried = false): Promise<T> {
   const headers: Record<string, string> = {};
   let body: BodyInit | undefined;
@@ -31,7 +54,10 @@ export async function api<T = unknown>(path: string, init: { method?: string; bo
   // Typed loosely: this file is also compiled against the Workers types (tests), whose RequestInit has no `credentials`.
   const req: Record<string, unknown> = { method: init.method ?? (body ? "POST" : "GET"), headers, body, credentials: "same-origin" };
   const res = await fetch(path, req as RequestInit);
-  if (res.ok) return (res.headers.get("Content-Type")?.includes("json") ? res.json() : res.text()) as Promise<T>;
+  if (res.ok) {
+    if (req.method !== "GET" && changesData(path)) announceChange();
+    return (res.headers.get("Content-Type")?.includes("json") ? res.json() : res.text()) as Promise<T>;
+  }
   let data: { error?: string; message?: string } = {};
   try {
     data = await res.json();
