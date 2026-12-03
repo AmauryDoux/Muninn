@@ -80,7 +80,9 @@ export function factKey(raw: string): string {
 export const SNOOZE_ACTIONS = { snooze_1h: "1h", snooze_evening: "evening", snooze_tomorrow: "tomorrow", snooze_next_week: "next_week" } as const;
 export type ItemAction = "done" | keyof typeof SNOOZE_ACTIONS;
 
-export const WRITE_TOOLS = new Set(["save_note", "update_item", "remember"]);
+export const WRITE_TOOLS = new Set(["save_note", "update_item", "remember", "add_to_calendar", "move_event"]);
+/** Writes that change something outside Muninn: always a proposal, confirmed with a tap, whatever else is in view. */
+export const ALWAYS_CONFIRM = new Set(["add_to_calendar", "move_event"]);
 
 type Schema = { type: "object"; properties: Record<string, unknown>; required: string[]; additionalProperties: false };
 const obj = (properties: Record<string, unknown>): Schema => ({ type: "object", properties, required: Object.keys(properties), additionalProperties: false });
@@ -144,6 +146,29 @@ export const CHAT_TOOLS = [
     }),
   },
   {
+    name: "add_to_calendar",
+    description:
+      "Put an event on the user's Google Calendar, only when they ask for it (\"put the dentist on my calendar Friday at 3\"). It is always a proposal the user confirms with a tap. Use save_note as well if they also want a reminder in Muninn.",
+    strict: true,
+    input_schema: obj({
+      title: s("What the event is, in the user's words."),
+      date: s("The day, YYYY-MM-DD, resolved from <context>'s date."),
+      time: s("Start time HH:MM 24h, or \"\" for an all-day event."),
+      minutes: { type: "number", description: "Length in minutes; 60 when not said. Ignored for all-day events." },
+    }),
+  },
+  {
+    name: "move_event",
+    description:
+      "Move one of the user's Google Calendar events to another day or time, only when they ask. event_id comes from get_calendar or plan_day. It keeps its length. Always a proposal the user confirms with a tap.",
+    strict: true,
+    input_schema: obj({
+      event_id: s("The id of the calendar event, from a tool result."),
+      date: s("The new day, YYYY-MM-DD."),
+      time: s("The new start time HH:MM 24h, or \"\" to keep it all-day."),
+    }),
+  },
+  {
     name: "ask_advisor",
     description:
       "A more careful advisor that sees the user's whole profile. Use it when the user asks for advice or a recommendation that needs judgment (gift ideas, planning, health, money, legal), not for small talk or simple facts.",
@@ -172,6 +197,7 @@ How a turn works:
 - When they ask to plan a day, call plan_day and walk them through it briefly in time order (the main blocks, the errand run, what did not fit), then offer one change. Never move or create anything without being asked.
 - When they tell you something to do or remember, call save_note. When they only tell you something to save, call save_note and reply in the same step, with a short confirmation.
 - When they say they finished, did or want to postpone something listed in <context> or a tool result, call update_item with its id. Never guess an id.
+- When they ask to put something on their calendar or move an event, call add_to_calendar or move_event. Both wait for the user's tap; say so.
 - When they state a lasting preference or fact ("I hate early meetings", "Emma is allergic to nuts"), call remember. Do not remember one-off things.
 - For advice that needs judgment, call ask_advisor and pass on its answer faithfully, shorter if you like.
 - You are an assistant, not a to-do list. Anticipate: when a birthday, anniversary, holiday, appointment or deadline in <context> is close, or something the user mentions connects to what you know (a person's likes, allergies, saved gift ideas, habits, the weather), offer one or two concrete, timely actions with when to do them ("Tomorrow is Emma's birthday: pick up the chocolate cake this evening and hide the Lego set"). Build on suggestions_shown_today instead of repeating them. Ground every suggestion in what you know; never invent likes or plans. Don't add suggestions to every reply: only when they are timely or the user asks what to do.

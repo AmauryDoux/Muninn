@@ -5,8 +5,9 @@ import type { Env } from "../worker/env";
 import { Cipher } from "../worker/lib/crypto";
 import { Repo } from "../worker/repo";
 import { calendarEntries } from "../worker/calendar";
-import { GOOGLE_SCOPES, authUrl, eventDates, hasCalendarScopes, idTokenClaims, isHolidayCalendar, parseCalendarList, parseEvent } from "../worker/core/gcal";
-import { finishConnect, googleEvents, listGoogle, patchGoogleCalendar, startConnect, syncGoogle, unlinkGoogle } from "../worker/google";
+import { GOOGLE_SCOPES, GOOGLE_WRITE_SCOPE, authUrl, canWrite, eventDates, eventTimes, eventTitle, hasCalendarScopes, idTokenClaims, isHolidayCalendar, parseCalendarList, parseEvent } from "../worker/core/gcal";
+import { CalendarWriteError, createEvent, deleteCreatedEvent, finishConnect, googleEvents, listGoogle, moveEvent, patchGoogleCalendar, restoreEvent, startConnect, syncGoogle, unlinkGoogle } from "../worker/google";
+import { localTimeOn } from "../worker/core/time";
 import { parseCivil } from "../worker/core/time";
 import { makeD1 } from "./d1-shim";
 
@@ -301,5 +302,95 @@ describe("calendar view and settings", () => {
     await unlinkGoogle(repo, a!.id, fakeFetch);
     expect(google.calls.some((c) => c.url.startsWith("https://oauth2.googleapis.com/revoke") && c.body === "token=rt-secret-1")).toBe(true);
     for (const t of ["google_accounts", "google_calendars", "calendar_events"]) expect(await count(t)).toBe(0);
+  });
+});
+
+describe("acting in the calendar", () => {
+  const writes: { method: string; url: string; body: Record<string, unknown> | null }[] = [];
+  const writeFetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const method = init?.method ?? "GET";
+    const url = String(input);
+    if (method === "GET" || url.startsWith("https://oauth2")) return fakeFetch(input, init);
+    const auth = new Headers(init?.headers).get("Authorization");
+    if (!auth?.startsWith("Bearer at-")) return new Response("{}", { status: 401 });
+    writes.push({ method, url, body: init?.body ? JSON.parse(String(init.body)) : null });
+    if (url.includes("/events/gone")) return new Response("{}", { status: 404 });
+    if (method === "DELETE") return new Response(null, { status: 204 });
+    return new Response(JSON.stringify({ id: "new-gid-1" }), { status: 200, headers: { "Content-Type": "application/json" } });
+  }) as typeof fetch;
+
+  it("pure: write scope only when asked, event times and titles", () => {
+    const u = new URL(authUrl({ clientId: "c", redirectUri: "r", state: "s", codeChallenge: "x", write: true }));
+    expect(u.searchParams.get("scope")!.split(" ")).toContain(GOOGLE_WRITE_SCOPE);
+    expect(canWrite(`${SCOPE} ${GOOGLE_WRITE_SCOPE}`)).toBe(true);
+    expect(canWrite(SCOPE)).toBe(false);
+    const at = (dd: string, t: string) => localTimeOn(parseCivil(dd)!, t, TZ);
+    expect(eventTimes({ date: "2026-12-05", time: "15:00", minutes: 90 }, at, TZ)).toEqual({
+      start: { dateTime: "2026-12-05T21:00:00.000Z", timeZone: TZ },
+      end: { dateTime: "2026-12-05T22:30:00.000Z", timeZone: TZ },
+    });
+    expect(eventTimes({ date: "2026-12-31", time: null, minutes: 0 }, at, TZ)).toEqual({ start: { date: "2026-12-31" }, end: { date: "2027-01-01" } });
+    expect(eventTimes({ date: "Friday", time: null, minutes: 0 }, at, TZ)).toBeNull();
+    expect(eventTimes({ date: "2026-12-05", time: "25:00", minutes: 60 }, at, TZ)).toBeNull();
+    expect(eventTitle(" Dentist <b>\n with Emma ")).toBe("Dentist b with Emma");
+  });
+
+  it("linking with write records it; without it nothing can be added", async () => {
+    await connect();
+    await expect(createEvent(repo, { title: "Dentist", date: "2026-12-05", time: "15:00", minutes: 60 }, NOW, writeFetch)).rejects.toBeInstanceOf(CalendarWriteError);
+    google.scope = `${SCOPE} ${GOOGLE_WRITE_SCOPE}`;
+    const start = (await (await startConnect(repo, new Request(`${ORIGIN}/api/google/connect?write=1`, { method: "POST", headers: { Origin: ORIGIN } }))).json()) as { url: string };
+    expect(new URL(start.url).searchParams.get("scope")).toContain(GOOGLE_WRITE_SCOPE);
+    const state = new URL(start.url).searchParams.get("state")!;
+    await finishConnect(env, cipher, new URL(`${ORIGIN}/api/google/callback?code=good-code&state=${state}`), NOW, fakeFetch);
+    const list = (await (await listGoogle(repo)).json()) as { accounts: { can_write: boolean }[] };
+    expect(list.accounts.map((a) => a.can_write)).toEqual([true]);
+  });
+
+  it("adds an event to the primary calendar and undo deletes it", async () => {
+    google.scope = `${SCOPE} ${GOOGLE_WRITE_SCOPE}`;
+    await connect();
+    writes.length = 0;
+    const r = await createEvent(repo, { title: "Dentist", date: "2026-12-05", time: "15:00", minutes: 60 }, NOW, writeFetch);
+    expect(r.gid).toBe("new-gid-1");
+    expect(writes[0]).toMatchObject({ method: "POST", url: "https://www.googleapis.com/calendar/v3/calendars/primary/events" });
+    expect(writes[0].body).toMatchObject({ summary: "Dentist", start: { dateTime: "2026-12-05T21:00:00.000Z" } });
+    await deleteCreatedEvent(repo, r.account_id, r.gid, NOW, writeFetch);
+    expect(writes[1]).toMatchObject({ method: "DELETE", url: "https://www.googleapis.com/calendar/v3/calendars/primary/events/new-gid-1" });
+    // Already gone at Google: undo still succeeds.
+    await deleteCreatedEvent(repo, r.account_id, "gone", NOW, writeFetch);
+  });
+
+  it("moves a synced event keeping its length, and undo puts it back", async () => {
+    google.scope = `${SCOPE} ${GOOGLE_WRITE_SCOPE}`;
+    await connect();
+    const row = await env.DB.prepare("SELECT e.id FROM calendar_events e JOIN google_calendars c ON c.id = e.calendar_id WHERE e.start_at = '2026-11-30T15:00:00.000Z'").first<{ id: string }>();
+    writes.length = 0;
+    const r = await moveEvent(repo, row!.id, { date: "2026-12-01", time: "10:00", minutes: null }, NOW, writeFetch);
+    expect(writes[0].method).toBe("PATCH");
+    expect(writes[0].url).toBe("https://www.googleapis.com/calendar/v3/calendars/me%40gmail.com/events/e1");
+    expect(writes[0].body).toEqual({ start: { dateTime: "2026-12-01T16:00:00.000Z", timeZone: TZ }, end: { dateTime: "2026-12-01T17:00:00.000Z", timeZone: TZ } });
+    expect(r.old).toEqual({ start: "2026-11-30T15:00:00.000Z", end: "2026-11-30T16:00:00.000Z", all_day: false });
+    await restoreEvent(repo, row!.id, r.old, NOW, writeFetch);
+    expect(writes[1].body).toEqual({ start: { dateTime: "2026-11-30T15:00:00.000Z", timeZone: TZ }, end: { dateTime: "2026-11-30T16:00:00.000Z", timeZone: TZ } });
+  });
+
+  it("an all-day event moves by whole days; a read-only account refuses", async () => {
+    google.scope = `${SCOPE} ${GOOGLE_WRITE_SCOPE}`;
+    await connect();
+    const ski = await env.DB.prepare("SELECT id FROM calendar_events WHERE start_at = '2026-12-24'").first<{ id: string }>();
+    writes.length = 0;
+    await moveEvent(repo, ski!.id, { date: "2026-12-26", time: null, minutes: null }, NOW, writeFetch);
+    expect(writes[0].body).toEqual({ start: { date: "2026-12-26" }, end: { date: "2026-12-29" } });
+    await env.DB.prepare("UPDATE google_accounts SET can_write = 0").run();
+    await expect(moveEvent(repo, ski!.id, { date: "2026-12-27", time: null, minutes: null }, NOW, writeFetch)).rejects.toThrow(/isn't allowed/);
+  });
+
+  it("rows synced before event ids were kept get them on the next sync", async () => {
+    await connect();
+    await env.DB.prepare("UPDATE calendar_events SET gid_enc = NULL").run();
+    await env.DB.prepare("UPDATE google_calendars SET events_hash = NULL, synced_at = NULL").run();
+    await syncGoogle(env, cipher, NOW, { force: true, budget: 8 }, fakeFetch);
+    expect((await env.DB.prepare("SELECT COUNT(*) AS n FROM calendar_events WHERE gid_enc IS NULL").first<{ n: number }>())!.n).toBe(0);
   });
 });

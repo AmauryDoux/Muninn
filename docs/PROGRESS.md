@@ -1,5 +1,15 @@
 # Progress and decisions
 
+## 2026-12-03: acting in Google Calendar
+
+- **Asked by the user:** Muninn should act, not only remind: add and move calendar events.
+- **Opt-in per account.** Settings → Calendar → Allow adding events relinks the account with the extra scope `calendar.events` (sensitive, no security audit; Google verification needed before other people use it, see README). `google_accounts.can_write` records whether it was granted. Read-only accounts stay read-only.
+- **Only from the chat, only when asked, always confirmed.** Tools `add_to_calendar` (title, day, time or all-day, length) and `move_event` (an event id from `get_calendar` or `plan_day`, new day and time, length kept; all-day events move by whole days). Both are in `ALWAYS_CONFIRM`: they are stored as proposals and run only when the user taps Confirm, even with no calendar text in view, because they change something outside Muninn. The prompt-injection guard still applies on top.
+- **Undo for 30 minutes:** an added event is deleted at Google; a moved one is put back at its old times. Already gone at Google counts as undone.
+- **Where events go:** the primary calendar of the first linked account that allowed adding events. Moves go to the event's own calendar; Google's 403 (a calendar you can only read) comes back as a plain message.
+- **Migration 0010** (additive): `google_accounts.can_write`, `calendar_events.gid_enc` (Google's event id, encrypted with AAD `calendar_events:<id>:gid`, needed to move an event), and `events_hash` reset once so the next sync fills `gid_enc` for existing rows.
+- **check:ai now also sends the chat's strict tools** the way the chat does, since three new tools make the compiled grammar bigger and a refused tool set would break every chat turn.
+
 ## 2026-12-03: plans your days, part 2 (weather, durations, weekly review, trips)
 
 - **Asked by the user:** part 2 of day planning, together with calendar actions and Muninn talking first.

@@ -41,6 +41,7 @@ await build({
       export { PARSE_SCHEMAS } from "./worker/core/wire";
       export { AnswerSchema, AdviceSchema, TipWordingSchema } from "./worker/core/schema";
       export { PlannerSchema } from "./worker/core/planner";
+      export { CHAT_TOOLS, CHAT_SYSTEM } from "./worker/core/chat";
       export { zodOutputFormat } from "@anthropic-ai/sdk/helpers/zod";
       export { default as Anthropic } from "@anthropic-ai/sdk";`,
     resolveDir: process.cwd(),
@@ -81,6 +82,23 @@ for (const [name, model, schema] of checks) {
     failed++;
     console.error(`FAIL  ${name}: ${e?.status ?? ""} ${e?.message ?? e}`);
   }
+}
+// The chat's strict tools are compiled into one grammar too: send them the way worker/chat.ts does.
+try {
+  await client.messages.create({
+    model: parseModel,
+    max_tokens: 16,
+    thinking: { type: "disabled" },
+    output_config: { effort: "low" },
+    system: m.CHAT_SYSTEM,
+    tools: m.CHAT_TOOLS,
+    tool_choice: { type: "auto" },
+    messages: [{ role: "user", content: "ok" }],
+  });
+  console.log("ok    chat tools");
+} catch (e) {
+  failed++;
+  console.error(`FAIL  chat tools: ${e?.status ?? ""} ${e?.message ?? e}`);
 }
 if (failed) {
   console.error(`\n${failed} schema(s) refused by the API. Not deploying: every AI call using them would fail.`);

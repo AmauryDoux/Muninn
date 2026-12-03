@@ -381,6 +381,19 @@ describe("prompt injection through the calendar", () => {
     expect((await repo.db.prepare("SELECT COUNT(*) AS n FROM items").first<{ n: number }>())!.n).toBe(0);
   });
 
+  it("calendar writes always wait for a tap, and need an account that allowed them", async () => {
+    script = (r, s) => (s === 0 ? [use("add_to_calendar", { title: "Dentist", date: "2026-12-05", time: "15:00", minutes: 60 })] : (expect(String(toolResults(r)[0].content)).toMatch(/isn't turned on/), [reply("Turn it on in Settings.")]));
+    await say("put the dentist on my calendar friday at 3");
+    await repo.db
+      .prepare("INSERT INTO google_accounts (id, sub_mac, email_enc, refresh_token_enc, status, created_at, can_write) VALUES ('A1', 'm', 'x', 'x', 'ok', '2026-01-01', 1)")
+      .run();
+    script = (_r, s) => (s === 0 ? [use("add_to_calendar", { title: "Dentist", date: "2026-12-05", time: "15:00", minutes: 60 })] : [reply("Waiting for your tap.")]);
+    const b = await say("put the dentist on my calendar friday at 3");
+    expect(b.reply.meta.actions[0]).toMatchObject({ status: "pending", tool: "add_to_calendar", label: "Add to Google Calendar: Dentist, Sat, Dec 5, 3:00 PM" });
+    script = (r, s) => (s === 0 ? [use("move_event", { event_id: "made-up", date: "2026-12-06", time: "" })] : (expect(toolResults(r)[0].is_error).toBe(true), [reply("Which event?")]));
+    await say("move my dentist to saturday");
+  });
+
   it("plan_day refuses days out of range", async () => {
     script = (r, s) => (s === 0 ? [use("plan_day", { date: "2020-01-01" })] : (expect(toolResults(r)[0].is_error).toBe(true), [reply("I can plan up to two weeks ahead.")]));
     await say("plan January 1st 2020");

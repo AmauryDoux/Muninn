@@ -11,6 +11,9 @@ export const GOOGLE_SCOPES = [
   "https://www.googleapis.com/auth/calendar.events.readonly",
 ];
 
+/** Asked for only when the user turns on "Allow adding events": create and change events (a sensitive scope). */
+export const GOOGLE_WRITE_SCOPE = "https://www.googleapis.com/auth/calendar.events";
+
 export const GOOGLE_AUTH_URL = "https://accounts.google.com/o/oauth2/v2/auth";
 export const GOOGLE_TOKEN_URL = "https://oauth2.googleapis.com/token";
 export const GOOGLE_REVOKE_URL = "https://oauth2.googleapis.com/revoke";
@@ -20,12 +23,12 @@ export const GCAL_API = "https://www.googleapis.com/calendar/v3";
 export const SYNC_PAST_DAYS = 31;
 export const SYNC_FUTURE_DAYS = 183;
 
-export function authUrl(o: { clientId: string; redirectUri: string; state: string; codeChallenge: string; loginHint?: string }): string {
+export function authUrl(o: { clientId: string; redirectUri: string; state: string; codeChallenge: string; loginHint?: string; write?: boolean }): string {
   const q = new URLSearchParams({
     client_id: o.clientId,
     redirect_uri: o.redirectUri,
     response_type: "code",
-    scope: GOOGLE_SCOPES.join(" "),
+    scope: [...GOOGLE_SCOPES, ...(o.write ? [GOOGLE_WRITE_SCOPE] : [])].join(" "),
     // offline + consent: Google returns a refresh token every time, also when the account was linked before.
     access_type: "offline",
     prompt: "consent select_account",
@@ -58,6 +61,40 @@ export function idTokenClaims(jwt: string): { sub: string; email: string } | nul
 export function hasCalendarScopes(granted: string): boolean {
   const g = new Set(granted.split(/\s+/));
   return GOOGLE_SCOPES.filter((s) => s.startsWith("https://")).every((s) => g.has(s));
+}
+
+/** Whether the granted scopes allow creating and changing events. */
+export function canWrite(granted: string): boolean {
+  return granted.split(/\s+/).includes(GOOGLE_WRITE_SCOPE);
+}
+
+/** Start and end of a new or moved event, in Google's format. All-day ends are exclusive (the next day). */
+export function eventTimes(
+  o: { date: string; time: string | null; minutes: number },
+  toInstant: (date: string, hhmm: string) => Date,
+  tz: string,
+): { start: Record<string, string>; end: Record<string, string> } | null {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(o.date)) return null;
+  if (!o.time) {
+    const next = new Date(Date.parse(`${o.date}T00:00:00Z`) + 86_400_000).toISOString().slice(0, 10);
+    return { start: { date: o.date }, end: { date: next } };
+  }
+  if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(o.time)) return null;
+  const minutes = Math.max(5, Math.min(12 * 60, Math.round(o.minutes || 60)));
+  const s = toInstant(o.date, o.time);
+  return { start: { dateTime: s.toISOString(), timeZone: tz }, end: { dateTime: new Date(s.getTime() + minutes * 60_000).toISOString(), timeZone: tz } };
+}
+
+/** Text the user asked to put on their calendar: one line, no control characters or angle brackets, capped. */
+export function eventTitle(s: unknown): string {
+  return typeof s === "string"
+    ? s
+        // oxlint-disable-next-line no-control-regex -- stripping control characters is the point
+        .replace(/[\u0000-\u001f\u007f<>]/g, " ")
+        .replace(/\s+/g, " ")
+        .trim()
+        .slice(0, 200)
+    : "";
 }
 
 /** Google's public holiday calendars duplicate Muninn's own holidays, so they start switched off. */

@@ -26,6 +26,7 @@ interface GAccount {
   email: string;
   status: "ok" | "revoked";
   error: string | null;
+  can_write: boolean;
   calendars: GCal[];
 }
 interface GState {
@@ -64,9 +65,9 @@ export function CalendarSettings({ settings, onMsg }: { settings: Record<string,
       onMsg(errText(e));
     });
   };
-  const link = () => {
+  const link = (write = false) => {
     setBusy(true);
-    api<{ url: string }>("/api/google/connect", { method: "POST" })
+    api<{ url: string }>(`/api/google/connect${write ? "?write=1" : ""}`, { method: "POST" })
       .then((r) => location.assign(r.url))
       .catch((e) => {
         setBusy(false);
@@ -122,12 +123,22 @@ export function CalendarSettings({ settings, onMsg }: { settings: Record<string,
           {a.status === "revoked" && (
             <p className="error small">
               {a.error ?? "Access expired."}{" "}
-              <button className="btn ghost small" onClick={link}>
+              <button className="btn ghost small" onClick={() => link(a.can_write)}>
                 Link again
               </button>
             </p>
           )}
           {a.status === "ok" && a.error && <p className="error small">{a.error}</p>}
+          {a.status === "ok" &&
+            (a.can_write ? (
+              <p className="muted tiny">Muninn can add and move events here. Each change waits for your tap in the chat. To stop it, link again without allowing it, or remove Muninn's access in your Google account.</p>
+            ) : (
+              <div className="row">
+                <button className="btn small" disabled={busy} onClick={() => link(true)}>
+                  <Icon name="calendar" size={18} /> Allow adding events
+                </button>
+              </div>
+            ))}
           {a.calendars.map((c) => (
             <Toggle
               key={c.id}
@@ -141,7 +152,7 @@ export function CalendarSettings({ settings, onMsg }: { settings: Record<string,
       ))}
       {g?.configured && (
         <div className="row">
-          <button className="btn primary small" disabled={busy} onClick={link}>
+          <button className="btn primary small" disabled={busy} onClick={() => link()}>
             <Icon name="plus" size={18} /> {g.accounts.length ? "Link another Google account" : "Link Google Calendar"}
           </button>
           {g.accounts.length > 0 && (
@@ -151,7 +162,11 @@ export function CalendarSettings({ settings, onMsg }: { settings: Record<string,
           )}
         </div>
       )}
-      {g?.configured && <p className="muted tiny">Read-only: Muninn can see your events but never change them. Events from a month back to six months ahead are kept, refreshed about every 15 minutes.</p>}
+      {g?.configured && (
+        <p className="muted tiny">
+          Muninn reads your events from a month back to six months ahead, refreshed about every 15 minutes. It only adds or moves an event when you ask in the chat and tap Confirm, and only on an account where you allowed it.
+        </p>
+      )}
     </section>
   );
 }

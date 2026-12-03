@@ -24,6 +24,7 @@ import {
   SUMMARY_MAX_CHARS,
   SUMMARY_SYSTEM,
   WRITE_TOOLS,
+  ALWAYS_CONFIRM,
   cleanReply,
   dayRange,
   factKey,
@@ -45,6 +46,8 @@ import type { ItemRow, ItemView, Repo } from "./repo";
 import { advise, captureNote, revertUpdate, toAnswerItems, type Because } from "./routes/capture";
 import { actOnItem } from "./routes/items";
 import { searchVectors } from "./vectors";
+import { CalendarWriteError, createEvent, deleteCreatedEvent, eventTarget, moveEvent, restoreEvent, writableAccount } from "./google";
+import { eventTitle } from "./core/gcal";
 
 const SUMMARY_KEY = "chat_summary";
 const UNDO_WINDOW_MS = 30 * 60_000;
@@ -56,7 +59,7 @@ const CARD_LIKE = /\b(?:\d[ -]?){13,19}\b/;
 
 export interface ActionView {
   id: string;
-  tool: "save_note" | "update_item" | "remember";
+  tool: "save_note" | "update_item" | "remember" | "add_to_calendar" | "move_event";
   status: "pending" | "done" | "undone" | "dismissed" | "failed";
   /** One line for the card: what was or would be done. Built by code, never by the model. */
   label: string;
@@ -311,6 +314,8 @@ interface TurnState {
   because: Because[];
   disclaimer: string | null;
   citedViews: Map<string, ItemView>;
+  /** Titles of calendar events shown this turn, by id: only for labels on the user's confirm card. */
+  eventTitles: Map<string, string>;
 }
 
 type ToolResult = { content: string; isError?: boolean };
@@ -337,6 +342,8 @@ async function runTool(st: TurnState, name: string, input: Record<string, unknow
     case "save_note":
     case "update_item":
     case "remember":
+    case "add_to_calendar":
+    case "move_event":
       return writeTool(st, name, input);
     case "ask_advisor":
       return askAdvisor(st, input);
@@ -404,7 +411,10 @@ async function getCalendarTool(st: TurnState, input: Record<string, unknown>): P
         return { date: e.date, kind: "item", id: e.id, title: e.title, at: hm(e.at), by: e.by, done: e.done };
       case "event":
         st.readUntrusted = true;
+        st.known.add(e.id);
+        st.eventTitles.set(e.id, untrustedText(e.title, 120));
         return {
+          id: e.id,
           date: e.date,
           kind: "calendar_event",
           at: e.all_day ? "all day" : hm(e.at),
@@ -425,7 +435,9 @@ async function planDayTool(st: TurnState, input: Record<string, unknown>): Promi
     switch (b.kind) {
       case "event":
         st.readUntrusted = true;
-        return { at, kind: "calendar_event", untrusted: { title: untrustedText(b.title), location: untrustedText(b.location, 120) || null } };
+        st.known.add(b.ref);
+        st.eventTitles.set(b.ref, untrustedText(b.title, 120));
+        return { id: b.ref, at, kind: "calendar_event", untrusted: { title: untrustedText(b.title), location: untrustedText(b.location, 120) || null } };
       case "item":
         st.known.add(b.ref);
         return { at, kind: "item", id: b.ref, title: b.title, ...(b.done ? { done: true } : {}) };
@@ -483,9 +495,26 @@ const describe = (tool: string, args: Record<string, unknown>, people: Person[])
       const who = self ? "Your" : `${matchPerson(people, { mention: about, relation: null })?.name ?? about}'s`;
       return `Remember ${who.toLowerCase() === "your" ? "your" : who} ${what}: ${asString(args.value, 120)}`;
     }
+    case "add_to_calendar":
+      return `Add to Google Calendar: ${asString(args.title, 120)}, ${dayWhen(String(args.date), args.time ? String(args.time) : null)}`;
+    case "move_event":
+      return `Move ${asString(args.label, 120) || "the event"} to ${dayWhen(String(args.date), args.time ? String(args.time) : null)}`;
   }
   return tool;
 };
+
+/** "Fri 5 Dec, 3:00 PM" or "Fri 5 Dec, all day", from YYYY-MM-DD and HH:MM. */
+function dayWhen(date: string, time: string | null): string {
+  const d = new Date(`${date}T00:00:00Z`);
+  if (Number.isNaN(d.getTime())) return date;
+  const day = new Intl.DateTimeFormat("en-US", { timeZone: "UTC", weekday: "short", day: "numeric", month: "short" }).format(d);
+  if (!time) return `${day}, all day`;
+  const [h, m] = time.split(":").map(Number);
+  return `${day}, ${new Intl.DateTimeFormat("en-US", { timeZone: "UTC", hour: "numeric", minute: "2-digit" }).format(new Date(Date.UTC(2000, 0, 1, h, m)))}`;
+}
+
+const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+const TIME_RE = /^([01]\d|2[0-3]):[0-5]\d$/;
 
 /** Checks a write's input before it is run or proposed, so a proposal can never carry something that would fail. */
 async function validateWrite(st: TurnState, tool: string, input: Record<string, unknown>): Promise<string | Record<string, unknown>> {
@@ -516,11 +545,36 @@ async function validateWrite(st: TurnState, tool: string, input: Record<string, 
       }
       return { about: self ? "me" : about, key, value };
     }
+    case "add_to_calendar": {
+      const title = eventTitle(input.title);
+      const date = asString(input.date, 10);
+      const time = asString(input.time, 5);
+      if (!title) return "title is required.";
+      if (!DATE_RE.test(date) || (time && !TIME_RE.test(time))) return "date must be YYYY-MM-DD and time HH:MM or \"\".";
+      if (!(await writableAccount(st.repo.db))) return "Adding events to Google Calendar isn't turned on. Tell the user: Settings, Google Calendar, Allow adding events.";
+      const minutes = typeof input.minutes === "number" && Number.isFinite(input.minutes) ? Math.max(5, Math.min(720, Math.round(input.minutes))) : 60;
+      return { title, date, time: time || null, minutes };
+    }
+    case "move_event": {
+      const id = asString(input.event_id, 40);
+      const date = asString(input.date, 10);
+      const time = asString(input.time, 5);
+      if (!st.known.has(id)) return "Unknown event id: use only ids from get_calendar or plan_day.";
+      if (!DATE_RE.test(date) || (time && !TIME_RE.test(time))) return "date must be YYYY-MM-DD and time HH:MM or \"\".";
+      try {
+        await eventTarget(st.repo, id);
+      } catch (e) {
+        return e instanceof CalendarWriteError ? e.message : "That event can't be moved.";
+      }
+      // The label shows the event as the user's own calendar names it; it is shown to the user, not fed back to the model.
+      const label = st.eventTitles.get(id) ?? "";
+      return { event_id: id, date, time: time || null, label };
+    }
   }
   return "Unknown tool.";
 }
 
-async function writeTool(st: TurnState, tool: "save_note" | "update_item" | "remember", input: Record<string, unknown>): Promise<ToolResult> {
+async function writeTool(st: TurnState, tool: ActionView["tool"], input: Record<string, unknown>): Promise<ToolResult> {
   const args = await validateWrite(st, tool, input);
   if (typeof args === "string") return fail(args);
   // A save proposed while calendar text is in view may only add a new item when confirmed: the parser must not turn
@@ -532,13 +586,15 @@ async function writeTool(st: TurnState, tool: "save_note" | "update_item" | "rem
     .prepare("INSERT INTO chat_actions (id, message_id, tool, args_enc, status, result_json, created_at, updated_at) VALUES (?, ?, ?, ?, 'pending', NULL, ?, ?)")
     .bind(id, st.messageId, tool, await st.repo.cipher.encrypt(JSON.stringify(args), `chat_actions:${id}:args`), iso, iso)
     .run();
-  if (st.confirm) {
+  if (st.confirm || ALWAYS_CONFIRM.has(tool)) {
     const view: ActionView = {
       id,
       tool,
       status: "pending",
       label: describe(tool, args, st.people),
-      reason: "I read your calendar, which other people can write to, so I'm checking with you first.",
+      reason: ALWAYS_CONFIRM.has(tool)
+        ? "This changes your Google Calendar, so it waits for your tap."
+        : "I read your calendar, which other people can write to, so I'm checking with you first.",
     };
     if (tool === "update_item") view.item = (await st.repo.itemViews([(await st.repo.getItemRow(String(args.item_id)))!]))[0];
     st.actions.push(view);
@@ -614,9 +670,19 @@ async function execute(repo: Repo, rs: ReminderSettings, people: Person[], id: s
       await finish("done", { fact_id: factId, prev_ids: prev.map((p) => p.id) });
       return { ...base, status: "done", label: `Remembered ${label.replace(/^Remember /, "")}` };
     }
+    if (tool === "add_to_calendar") {
+      const r = await createEvent(repo, { title: String(args.title), date: String(args.date), time: args.time ? String(args.time) : null, minutes: Number(args.minutes) || 60 });
+      await finish("done", { account_id: r.account_id, gid: r.gid, at: iso });
+      return { ...base, status: "done", label: label.replace(/^Add to Google Calendar/, "Added to Google Calendar") };
+    }
+    if (tool === "move_event") {
+      const r = await moveEvent(repo, String(args.event_id), { date: String(args.date), time: args.time ? String(args.time) : null, minutes: null });
+      await finish("done", { event_id: r.event_id, old: r.old, at: iso });
+      return { ...base, status: "done", label: label.replace(/^Move/, "Moved") };
+    }
     throw new Error("unknown tool");
   } catch (e) {
-    const msg = e instanceof HttpError ? e.message : "That did not work.";
+    const msg = e instanceof HttpError || e instanceof CalendarWriteError ? e.message : "That did not work.";
     console.warn("chat action failed", tool, e instanceof Error ? e.message : e);
     await finish("failed", null);
     return { ...base, status: "failed", error: msg };
@@ -716,6 +782,7 @@ async function runTurn(
     because: [],
     disclaimer: null,
     citedViews: new Map(),
+    eventTitles: new Map(),
   };
   const messages: Anthropic.MessageParam[] = [
     ...historyParams(await readSummary(repo), past),
@@ -928,6 +995,16 @@ async function undo(repo: Repo, rs: ReminderSettings, tool: string, r: Record<st
     const f = await repo.db.prepare("SELECT created_at FROM facts WHERE id = ?").bind(factId).first<{ created_at: string }>();
     if (!f || now - Date.parse(f.created_at) > UNDO_WINDOW_MS) throw tooLate();
     await undoFacts(repo, [{ id: factId, prev: (r.prev_ids as string[] | undefined) ?? [] }]);
+    return;
+  }
+  if (tool === "add_to_calendar" || tool === "move_event") {
+    if (!r.at || now - Date.parse(String(r.at)) > UNDO_WINDOW_MS) throw tooLate();
+    try {
+      if (tool === "add_to_calendar") await deleteCreatedEvent(repo, String(r.account_id), String(r.gid));
+      else await restoreEvent(repo, String(r.event_id), r.old as { start: string; end: string; all_day: boolean });
+    } catch (e) {
+      throw e instanceof CalendarWriteError ? new HttpError(409, "undo_failed", e.message) : e;
+    }
   }
 }
 

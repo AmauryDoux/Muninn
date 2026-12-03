@@ -1,11 +1,12 @@
-// Google Calendar, read-only: linking accounts (OAuth 2 with PKCE), syncing calendars and events into D1, and
+// Google Calendar: linking accounts (OAuth 2 with PKCE), syncing calendars and events into D1, and
 // serving them to the calendar view. Pure parsing lives in core/gcal.ts.
 //
 // Security notes:
 // - The session cookie is SameSite=Strict, so it is NOT sent when Google redirects back to /api/google/callback.
 //   The callback is tied to the user by a single-use, 10-minute `state` that only a signed-in POST can create, and
 //   the code is useless without the client secret and the PKCE verifier, both server-side.
-// - Refresh and access tokens are encrypted at rest like every other secret field; scopes are read-only.
+// - Refresh and access tokens are encrypted at rest like every other secret field. Scopes are read-only unless the
+//   user allows adding events for an account; writes then run only after a tap on Confirm in the chat.
 import type { CalEntry, EventSource } from "./calendar";
 import {
   GCAL_API,
@@ -14,7 +15,10 @@ import {
   SYNC_FUTURE_DAYS,
   SYNC_PAST_DAYS,
   authUrl,
+  canWrite,
   eventDates,
+  eventTimes,
+  eventTitle,
   hasCalendarScopes,
   idTokenClaims,
   isHolidayCalendar,
@@ -23,7 +27,7 @@ import {
   parseTokenResponse,
   type GEvent,
 } from "./core/gcal";
-import { addDays, civilToIso, localParts, type CivilDate } from "./core/time";
+import { addDays, civilToIso, localParts, localTimeOn, parseCivil, type CivilDate } from "./core/time";
 import type { Env } from "./env";
 import { toB64url, utf8 } from "./lib/b64";
 import { randomToken, sha256b64url, type Cipher } from "./lib/crypto";
@@ -53,6 +57,7 @@ interface AccountRow {
   last_error: string | null;
   created_at: string;
   calendars_synced_at: string | null;
+  can_write?: number;
 }
 
 interface CalendarRow {
@@ -85,7 +90,9 @@ export async function startConnect(repo: Repo, req: Request): Promise<Response> 
   const key = await stateKey(state);
   const value = await repo.cipher.encrypt(JSON.stringify({ v: verifier, exp: Date.now() + STATE_TTL_MS }), key);
   await repo.db.prepare("INSERT INTO settings (key, value) VALUES (?, ?)").bind(key, value).run();
-  return json({ url: authUrl({ clientId: repo.env.GOOGLE_CLIENT_ID!, redirectUri: redirectUri(origin), state, codeChallenge: challenge }) });
+  // ?write=1: also ask for calendar.events, so Muninn can add and move events (each one confirmed with a tap).
+  const write = new URL(req.url).searchParams.get("write") === "1";
+  return json({ url: authUrl({ clientId: repo.env.GOOGLE_CLIENT_ID!, redirectUri: redirectUri(origin), state, codeChallenge: challenge, write }) });
 }
 
 const back = (origin: string, result: string) =>
@@ -140,15 +147,15 @@ export async function finishConnect(env: Env, cipher: Cipher, url: URL, now = ne
   const expires = new Date(now.getTime() + tok.expires_in * 1000).toISOString();
   if (existing) {
     await env.DB.prepare(
-      "UPDATE google_accounts SET email_enc = ?, refresh_token_enc = ?, access_token_enc = ?, access_expires_at = ?, status = 'ok', last_error = NULL, calendars_synced_at = NULL WHERE id = ?",
+      "UPDATE google_accounts SET email_enc = ?, refresh_token_enc = ?, access_token_enc = ?, access_expires_at = ?, status = 'ok', last_error = NULL, calendars_synced_at = NULL, can_write = ? WHERE id = ?",
     )
-      .bind(await enc(who.email, "email"), await enc(tok.refresh_token, "refresh_token"), await enc(tok.access_token, "access_token"), expires, id)
+      .bind(await enc(who.email, "email"), await enc(tok.refresh_token, "refresh_token"), await enc(tok.access_token, "access_token"), expires, canWrite(tok.scope) ? 1 : 0, id)
       .run();
   } else {
     await env.DB.prepare(
-      "INSERT INTO google_accounts (id, sub_mac, email_enc, refresh_token_enc, access_token_enc, access_expires_at, status, created_at) VALUES (?, ?, ?, ?, ?, ?, 'ok', ?)",
+      "INSERT INTO google_accounts (id, sub_mac, email_enc, refresh_token_enc, access_token_enc, access_expires_at, status, created_at, can_write) VALUES (?, ?, ?, ?, ?, ?, 'ok', ?, ?)",
     )
-      .bind(id, subMac, await enc(who.email, "email"), await enc(tok.refresh_token, "refresh_token"), await enc(tok.access_token, "access_token"), expires, now.toISOString())
+      .bind(id, subMac, await enc(who.email, "email"), await enc(tok.refresh_token, "refresh_token"), await enc(tok.access_token, "access_token"), expires, now.toISOString(), canWrite(tok.scope) ? 1 : 0)
       .run();
   }
   // Fetch the calendars and a first batch of events now, so the calendar is filled when the app opens.
@@ -262,23 +269,29 @@ async function syncCalendarEvents(env: Env, cipher: Cipher, c: CalendarRow, toke
     await env.DB.prepare("UPDATE google_calendars SET synced_at = ?, last_error = NULL WHERE id = ?").bind(now.toISOString(), c.id).run();
     return fetches;
   }
-  const { results: have } = await env.DB.prepare("SELECT id, etag FROM calendar_events WHERE calendar_id = ?").bind(c.id).all<{ id: string; etag: string }>();
+  const { results: have } = await env.DB.prepare("SELECT id, etag, gid_enc FROM calendar_events WHERE calendar_id = ?").bind(c.id).all<{ id: string; etag: string; gid_enc: string | null }>();
   const old = new Map(have.map((r) => [r.id, r.etag]));
+  const hasGid = new Set(have.filter((r) => r.gid_enc).map((r) => r.id));
   const keep = new Set<string>();
   const stmts: D1PreparedStatement[] = [];
   for (const e of events) {
     const id = (await sha256b64url(`${c.id}:${e.gid}`)).slice(0, 32);
     if (keep.has(id)) continue;
     keep.add(id);
-    if (old.get(id) === e.etag) continue;
+    const gid = await cipher.encrypt(e.gid, `calendar_events:${id}:gid`);
+    if (old.get(id) === e.etag) {
+      // Rows synced before Google's event id was kept get it now, so they can be moved.
+      if (!hasGid.has(id)) stmts.push(env.DB.prepare("UPDATE calendar_events SET gid_enc = ? WHERE id = ?").bind(gid, id));
+      continue;
+    }
     const title = await cipher.encrypt(e.title, `calendar_events:${id}:title`);
     const loc = await cipher.encryptNullable(e.location, `calendar_events:${id}:location`);
     stmts.push(
       env.DB.prepare(
-        `INSERT INTO calendar_events (id, calendar_id, etag, all_day, start_at, end_at, title_enc, location_enc) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+        `INSERT INTO calendar_events (id, calendar_id, etag, all_day, start_at, end_at, title_enc, location_enc, gid_enc) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT(id) DO UPDATE SET etag = excluded.etag, all_day = excluded.all_day, start_at = excluded.start_at, end_at = excluded.end_at,
-         title_enc = excluded.title_enc, location_enc = excluded.location_enc`,
-      ).bind(id, c.id, e.etag, e.allDay ? 1 : 0, e.start, e.end, title, loc),
+         title_enc = excluded.title_enc, location_enc = excluded.location_enc, gid_enc = excluded.gid_enc`,
+      ).bind(id, c.id, e.etag, e.allDay ? 1 : 0, e.start, e.end, title, loc, gid),
     );
   }
   for (const id of old.keys()) if (!keep.has(id)) stmts.push(env.DB.prepare("DELETE FROM calendar_events WHERE id = ?").bind(id));
@@ -429,6 +442,7 @@ export async function listGoogle(repo: Repo): Promise<Response> {
       email: await repo.cipher.decrypt(a.email_enc, `google_accounts:${a.id}:email`).catch(() => "Google account"),
       status: a.status,
       error: a.last_error,
+      can_write: a.can_write === 1,
       calendars,
     });
   }
@@ -486,4 +500,150 @@ export async function purgeGoogleStates(db: D1Database, cipher: Cipher, now: Dat
     }
     if (exp < now.getTime()) await db.prepare("DELETE FROM settings WHERE key = ?").bind(r.key).run();
   }
+}
+
+// ---- acting in the calendar (each call follows a tap on Confirm in the chat) ----
+
+export class CalendarWriteError extends Error {}
+
+async function gsend(f: GFetch, token: string, method: string, url: string, body?: unknown): Promise<Record<string, unknown> | null> {
+  const res = await f(url, {
+    method,
+    headers: { Authorization: `Bearer ${token}`, Accept: "application/json", ...(body ? { "Content-Type": "application/json" } : {}) },
+    body: body ? JSON.stringify(body) : undefined,
+  });
+  if (res.status === 403) throw new CalendarWriteError("Google refused: this calendar can't be changed from Muninn.");
+  if (res.status === 404 || res.status === 410) throw new CalendarWriteError("That event no longer exists in Google Calendar.");
+  if (!res.ok) throw new CalendarWriteError(`Google Calendar error ${res.status}.`);
+  return method === "DELETE" ? null : ((await res.json().catch(() => null)) as Record<string, unknown> | null);
+}
+
+/** The account new events go to: the first linked one that allowed adding events. Null when none did. */
+export async function writableAccount(db: D1Database): Promise<{ id: string } | null> {
+  return db.prepare("SELECT id FROM google_accounts WHERE can_write = 1 AND status = 'ok' ORDER BY created_at LIMIT 1").first<{ id: string }>();
+}
+
+async function tokenFor(repo: Repo, accountId: string, now: Date, f: GFetch): Promise<string> {
+  const a = await repo.db.prepare("SELECT * FROM google_accounts WHERE id = ?").bind(accountId).first<AccountRow>();
+  if (!a || a.status !== "ok") throw new CalendarWriteError("The Google account needs to be linked again in Settings.");
+  if (a.can_write !== 1) throw new CalendarWriteError("Adding events isn't allowed for this Google account. Turn it on in Settings, Google Calendar.");
+  try {
+    return await accessToken(repo.env, repo.cipher, a, now, f);
+  } catch (e) {
+    if (e instanceof Revoked) throw new CalendarWriteError("The Google account needs to be linked again in Settings.");
+    throw e;
+  }
+}
+
+/** Refetch the account's calendars soon, so a change shows in Muninn's calendar without waiting 15 minutes. */
+async function resync(repo: Repo, accountId: string, now: Date, f: GFetch): Promise<void> {
+  await repo.db.prepare("UPDATE google_calendars SET synced_at = NULL WHERE account_id = ?").bind(accountId).run();
+  try {
+    await syncGoogle(repo.env, repo.cipher, now, { force: true, budget: 3, accountId }, f);
+  } catch (e) {
+    console.warn("google resync failed", e instanceof Error ? e.message : e);
+  }
+}
+
+export interface NewEvent {
+  title: string;
+  date: string;
+  /** HH:MM local, or null for an all-day event. */
+  time: string | null;
+  minutes: number;
+}
+
+/** Creates an event on the primary calendar of the writable account. Returns what undo needs. */
+export async function createEvent(repo: Repo, ev: NewEvent, now = new Date(), f: GFetch = fetch): Promise<{ account_id: string; gid: string }> {
+  const acct = await writableAccount(repo.db);
+  if (!acct) throw new CalendarWriteError("Adding events isn't turned on. Settings, Google Calendar, Allow adding events.");
+  const title = eventTitle(ev.title);
+  const times = eventTimes(ev, (d, t) => localTimeOn(parseCivil(d)!, t, repo.tz), repo.tz);
+  if (!title || !times) throw new CalendarWriteError("The event needs a title and a valid day.");
+  const token = await tokenFor(repo, acct.id, now, f);
+  const out = await gsend(f, token, "POST", `${GCAL_API}/calendars/primary/events`, { summary: title, ...times, source: { title: "Muninn", url: "https://muninn.invalid/" } });
+  const gid = typeof out?.id === "string" ? out.id : null;
+  if (!gid) throw new CalendarWriteError("Google didn't return the new event.");
+  await resync(repo, acct.id, now, f);
+  return { account_id: acct.id, gid };
+}
+
+/** Undo of createEvent, within the undo window. */
+export async function deleteCreatedEvent(repo: Repo, accountId: string, gid: string, now = new Date(), f: GFetch = fetch): Promise<void> {
+  const token = await tokenFor(repo, accountId, now, f);
+  try {
+    await gsend(f, token, "DELETE", `${GCAL_API}/calendars/primary/events/${encodeURIComponent(gid)}`);
+  } catch (e) {
+    if (!(e instanceof CalendarWriteError) || !/no longer exists/.test(e.message)) throw e;
+  }
+  await resync(repo, accountId, now, f);
+}
+
+interface EventTarget {
+  accountId: string;
+  calId: string;
+  gid: string;
+  allDay: boolean;
+  start: string;
+  end: string;
+}
+
+/** An event Muninn shows (calendar_events.id), resolved to its Google calendar and event id. */
+export async function eventTarget(repo: Repo, id: string): Promise<EventTarget> {
+  const r = await repo.db
+    .prepare(
+      `SELECT e.id, e.gid_enc, e.all_day, e.start_at, e.end_at, c.id AS cal_row, c.cal_id_enc, c.account_id
+       FROM calendar_events e JOIN google_calendars c ON c.id = e.calendar_id WHERE e.id = ?`,
+    )
+    .bind(id)
+    .first<{ id: string; gid_enc: string | null; all_day: number; start_at: string; end_at: string; cal_row: string; cal_id_enc: string; account_id: string }>();
+  if (!r) throw new CalendarWriteError("That event isn't in Muninn's copy of the calendar.");
+  if (!r.gid_enc) throw new CalendarWriteError("That event can be moved after the next calendar sync, in a few minutes.");
+  return {
+    accountId: r.account_id,
+    calId: await repo.cipher.decrypt(r.cal_id_enc, `google_calendars:${r.cal_row}:cal_id`),
+    gid: await repo.cipher.decrypt(r.gid_enc, `calendar_events:${r.id}:gid`),
+    allDay: r.all_day === 1,
+    start: r.start_at,
+    end: r.end_at,
+  };
+}
+
+/**
+ * Moves an event to a new day and time, keeping its length unless minutes are given. Returns its old times, for undo.
+ * All-day events stay all-day and move by whole days.
+ */
+export async function moveEvent(
+  repo: Repo,
+  id: string,
+  to: { date: string; time: string | null; minutes: number | null },
+  now = new Date(),
+  f: GFetch = fetch,
+): Promise<{ account_id: string; cal_id_ref: string; event_id: string; old: { start: string; end: string; all_day: boolean } }> {
+  const t = await eventTarget(repo, id);
+  const token = await tokenFor(repo, t.accountId, now, f);
+  const length = Math.round((Date.parse(t.end) - Date.parse(t.start)) / 60_000);
+  let body: { start: Record<string, string>; end: Record<string, string> } | null;
+  if (t.allDay || !to.time) {
+    const days = Math.max(1, Math.round(length / 1440));
+    const end = new Date(Date.parse(`${to.date}T00:00:00Z`) + days * 86_400_000).toISOString().slice(0, 10);
+    body = /^\d{4}-\d{2}-\d{2}$/.test(to.date) ? { start: { date: to.date }, end: { date: end } } : null;
+  } else {
+    body = eventTimes({ date: to.date, time: to.time, minutes: to.minutes ?? length }, (d, hm) => localTimeOn(parseCivil(d)!, hm, repo.tz), repo.tz);
+  }
+  if (!body) throw new CalendarWriteError("The new day or time isn't valid.");
+  await gsend(f, token, "PATCH", `${GCAL_API}/calendars/${encodeURIComponent(t.calId)}/events/${encodeURIComponent(t.gid)}`, body);
+  await resync(repo, t.accountId, now, f);
+  return { account_id: t.accountId, cal_id_ref: id, event_id: id, old: { start: t.start, end: t.end, all_day: t.allDay } };
+}
+
+/** Undo of moveEvent: puts the event back at its old times. */
+export async function restoreEvent(repo: Repo, id: string, old: { start: string; end: string; all_day: boolean }, now = new Date(), f: GFetch = fetch): Promise<void> {
+  const t = await eventTarget(repo, id);
+  const token = await tokenFor(repo, t.accountId, now, f);
+  const body = old.all_day
+    ? { start: { date: old.start.slice(0, 10) }, end: { date: old.end.slice(0, 10) } }
+    : { start: { dateTime: old.start, timeZone: repo.tz }, end: { dateTime: old.end, timeZone: repo.tz } };
+  await gsend(f, token, "PATCH", `${GCAL_API}/calendars/${encodeURIComponent(t.calId)}/events/${encodeURIComponent(t.gid)}`, body);
+  await resync(repo, t.accountId, now, f);
 }
