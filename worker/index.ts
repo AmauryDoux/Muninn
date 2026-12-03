@@ -1,4 +1,5 @@
 import { getCalendar } from "./calendar";
+import { getPlan } from "./plan";
 import { chatAction, chatHistory, chatTurn, clearChat } from "./chat";
 import { finishConnect, googleEvents, listGoogle, patchGoogleCalendar, startConnect, syncGoogleNow, unlinkGoogle } from "./google";
 import type { Env } from "./env";
@@ -129,6 +130,7 @@ async function api(req: Request, env: Env, ctx?: ExecutionContext): Promise<Resp
   }
   if (path === "/api/brief" && m === "GET") return getBrief(repo, rs, googleEvents(repo));
   if (path === "/api/calendar" && m === "GET") return getCalendar(repo, url, rs.tz, googleEvents(repo));
+  if (path === "/api/plan" && m === "GET") return getPlan(repo, url, rs, googleEvents(repo));
   if (path === "/api/google" && m === "GET") return listGoogle(repo);
   if (path === "/api/google/connect" && m === "POST") return startConnect(repo, req);
   if (path === "/api/google/sync" && m === "POST") return syncGoogleNow(repo);

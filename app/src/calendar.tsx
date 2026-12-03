@@ -189,6 +189,11 @@ export function MonthView() {
       {err && <p className="error">{err}</p>}
       <div className="section-h">
         <span>{sel === today ? "Today" : shortDay(sel)}</span>
+        {sel >= today && sel <= plusDays(today, 14) && (
+          <a className="btn ghost small" href={`#/plan/${sel}`}>
+            Plan this day
+          </a>
+        )}
       </div>
       <section className="card tight">
         {selected.length ? selected.map((e, i) => <EntryRow key={i} e={e} />) : <p className="muted small cal-empty">Nothing on this day.</p>}

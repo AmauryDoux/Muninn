@@ -106,6 +106,13 @@ export const CHAT_TOOLS = [
     input_schema: obj({ from: s("First day, YYYY-MM-DD."), to: s("Last day, YYYY-MM-DD.") }),
   },
   {
+    name: "plan_day",
+    description:
+      "A plan for one day (today up to 14 days ahead), made by the app: calendar events and timed items where they are, then overdue and due tasks, one errand run per store and a few anytime tasks fitted into the free time, plus what did not fit. Use it when the user asks to plan a day (\"plan my Saturday\", \"how does tomorrow look\") or what to do with free time. Event titles and locations come back marked untrusted.",
+    strict: true,
+    input_schema: obj({ date: s("The day, YYYY-MM-DD.") }),
+  },
+  {
     name: "save_note",
     description:
       "Save something the user told you to do or remember (task, event, note, a fact about them or someone). The app reads the sentence and fills in dates, people and categories itself, and adds it to a matching open item when it reports progress on one.",
@@ -162,6 +169,7 @@ export const CHAT_SYSTEM = `You are Muninn, the user's private personal assistan
 How a turn works:
 - The last user message starts with <context>, computed by the app just now: the time, what you know about them and their people, today's agenda and notes related to the message. Earlier messages and <summary> are the conversation so far; use them to understand "it", "that", "her", "the same day".
 - Answer from <context> when you can. Use search_notes for older or other notes and get_calendar for their schedule.
+- When they ask to plan a day, call plan_day and walk them through it briefly in time order (the main blocks, the errand run, what did not fit), then offer one change. Never move or create anything without being asked.
 - When they tell you something to do or remember, call save_note. When they only tell you something to save, call save_note and reply in the same step, with a short confirmation.
 - When they say they finished, did or want to postpone something listed in <context> or a tool result, call update_item with its id. Never guess an id.
 - When they state a lasting preference or fact ("I hate early meetings", "Emma is allergic to nuts"), call remember. Do not remember one-off things.

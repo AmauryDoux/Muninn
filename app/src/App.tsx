@@ -13,6 +13,7 @@ import { Settings } from "./settings";
 import { Tips } from "./tips";
 import { UndoToast } from "./undo";
 import { ReviewScreen } from "./review";
+import { PlanCard, PlanScreen } from "./plan";
 import { TzBanner, checkTz } from "./tzbanner";
 import { PushBanner } from "./pushbanner";
 import { InboxScreen } from "./inbox";
@@ -101,6 +102,8 @@ function Main({ hasPasskey, onSignedOut, onPasskeyAdded }: { hasPasskey: boolean
   const [items, setItems] = useState<Item[]>([]);
   const [people, setPeople] = useState<Person[]>([]);
   const [brief, setBrief] = useState<Brief | null>(null);
+  // Bumped whenever the brief reloads, so "Your day" follows what was just captured, done or snoozed.
+  const [planTick, setPlanTick] = useState(0);
   const [queued, setQueued] = useState(queuedCount());
   const [tzOffer, setTzOffer] = useState<{ zone: string; saved: string } | null>(null);
   // undefined until settings load: the push banner waits for the server's key.
@@ -113,7 +116,10 @@ function Main({ hasPasskey, onSignedOut, onPasskeyAdded }: { hasPasskey: boolean
   const loadBrief = useCallback(
     () =>
       api<Brief>("/api/brief")
-        .then((b) => setBrief(b))
+        .then((b) => {
+          setBrief(b);
+          setPlanTick((n) => n + 1);
+        })
         .catch(() => {}),
     [],
   );
@@ -170,7 +176,8 @@ function Main({ hasPasskey, onSignedOut, onPasskeyAdded }: { hasPasskey: boolean
   }, [loadItems, loadPeople, loadBrief, loadUnread, initial]);
 
   const route = hash.match(/^#\/(item|life|thing)\/([0-9A-Za-z_]{2,40})$/);
-  const sub = route ? { kind: route[1], id: route[2] } : hash === "#/things" ? { kind: "things", id: "" } : hash === "#/digest" ? { kind: "digest", id: "" } : hash === "#/review" ? { kind: "review", id: "" } : hash === "#/inbox" ? { kind: "inbox", id: "" } : null;
+  const planRoute = hash.match(/^#\/plan\/(today|\d{4}-\d{2}-\d{2})$/);
+  const sub = planRoute ? { kind: "plan", id: planRoute[1] } : route ? { kind: route[1], id: route[2] } : hash === "#/things" ? { kind: "things", id: "" } : hash === "#/digest" ? { kind: "digest", id: "" } : hash === "#/review" ? { kind: "review", id: "" } : hash === "#/inbox" ? { kind: "inbox", id: "" } : null;
   const back = () => {
     if (history.length > 1) history.back();
     else location.hash = "";
@@ -226,6 +233,8 @@ function Main({ hasPasskey, onSignedOut, onPasskeyAdded }: { hasPasskey: boolean
               dispatchEvent(new HashChangeEvent("hashchange"));
             }}
           />
+        ) : sub?.kind === "plan" ? (
+          <PlanScreen key={sub.id} date={sub.id} onBack={back} />
         ) : sub?.kind === "review" ? (
           <ReviewScreen onBack={back} />
         ) : (
@@ -246,6 +255,7 @@ function Main({ hasPasskey, onSignedOut, onPasskeyAdded }: { hasPasskey: boolean
                   />
                 )}
                 {brief && <DayCard day={brief.day} summary={brief.summary} counts={counts} />}
+                <PlanCard refresh={planTick} />
                 {brief && <Tips tips={brief.tips} onChange={loadBrief} />}
                 <OpenList items={items} onChange={() => (loadItems(), loadBrief())} only={["overdue", "today", "anytime"]} emptyText="Nothing due. Tell me what's on your mind." />
               </>
