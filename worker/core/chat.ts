@@ -34,7 +34,9 @@ export function selectWindow(all: StoredMessage[]): { window: StoredMessage[]; o
     window.unshift(m);
     chars += m.text.length;
   }
-  while (window.length && window[0].role === "assistant") window.shift();
+  // A cut-off window opens with the user. When the whole conversation fits and Muninn wrote first (a morning message),
+  // that message stays: the user's reply ("move the first one") refers to it.
+  while (window.length && window[0].role === "assistant" && all.indexOf(window[0]) > 0) window.shift();
   const first = window.length ? all.indexOf(window[0]) : all.length;
   return { window, older: all.slice(0, first).filter((m) => !m.summarized) };
 }

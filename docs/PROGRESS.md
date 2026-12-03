@@ -1,5 +1,16 @@
 # Progress and decisions
 
+## 2026-12-03: Muninn talks first
+
+- **Asked by the user:** Muninn should start the conversation, like an assistant, instead of waiting to be asked.
+- **Three messages, written by code into the chat** (`worker/core/talk.ts` builds the words, `worker/talk.ts` decides when; no model call, so no cost and nothing invented):
+  - **Morning** (from the brief time, once a day): the day's plan in order (from the day planner), what didn't fit with an offer to move it, the best suggestion and its first step, then "Want me to change anything?". No extra push: the morning brief is the morning push. If the message lists calendar events it is stored as untrusted, so writes in the next turns wait for a tap, as with `get_calendar`.
+  - **Evening check-in** (from the evening hour, once a day): what was due today and is still open, and what tomorrow starts with (never a calendar event's text). Pushed.
+  - **Follow-up** (90 minutes to 6 hours after an appointment or event the user saved): how did it go, anything to follow up. Once per item, at most two a day, not in quiet hours. Pushed.
+- **Pushes** go through the same gates as reminders: a device and keys, the failure back-off, quiet hours, the daily cap (`talk_*` push_sent events count toward it). Without titles in notifications they say only "I wrote you a message". Tapping one opens the chat (`/?view=chat`); so does the item in What's new.
+- **The conversation can now open with Muninn.** A window that holds the whole conversation keeps a leading assistant message (a cut-off window still opens with the user); the model then sees "[Muninn wrote first.]" before it, and consecutive turns by the same side are joined, so the history always alternates.
+- **Setting:** "Muninn writes first" (`talk_first`, on by default) in Settings → Notifications.
+
 ## 2026-12-03: acting in Google Calendar
 
 - **Asked by the user:** Muninn should act, not only remind: add and move calendar events.

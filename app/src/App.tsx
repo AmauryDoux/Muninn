@@ -226,6 +226,13 @@ function Main({ hasPasskey, onSignedOut, onPasskeyAdded }: { hasPasskey: boolean
             onBack={back}
             onSeen={clearUnread}
             onOpen={(url) => {
+              if (/[?&]view=chat\b/.test(url)) {
+                setTab("home");
+                history.replaceState(null, "", location.pathname + location.search);
+                dispatchEvent(new HashChangeEvent("hashchange"));
+                setTimeout(() => dispatchEvent(new Event("muninn:chat")), 0);
+                return;
+              }
               const r = routeFor(url);
               setTab(r.tab);
               // Replace the list in history so Back from the item returns to where you were before it.

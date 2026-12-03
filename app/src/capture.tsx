@@ -66,6 +66,20 @@ export function CaptureBox({ onCaptured }: { onCaptured: () => void }) {
     if (msgs === null) void load();
   }, [msgs, load]);
 
+  // Muninn wrote first (a notification opened "/?view=chat", or a link in What's new): open the chat, fresh.
+  useEffect(() => {
+    const open = () => {
+      setOpen(true);
+      void load();
+    };
+    if (new URLSearchParams(location.search).get("view") === "chat") {
+      open();
+      history.replaceState(null, "", location.pathname + location.hash);
+    }
+    window.addEventListener("muninn:chat", open);
+    return () => window.removeEventListener("muninn:chat", open);
+  }, [load]);
+
   // The sheet sits just above the composer, whatever height the composer has grown to.
   useEffect(() => {
     const f = form.current;

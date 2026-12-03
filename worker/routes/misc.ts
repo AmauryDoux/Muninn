@@ -220,6 +220,7 @@ export async function getSettings(repo: Repo): Promise<Response> {
     tips_push: DEFAULT_NUDGE_SETTINGS.tipsPush ? "1" : "0",
     nudge_time: DEFAULT_NUDGE_SETTINGS.nudgeTime,
     event_lead_min: String(DEFAULT_NUDGE_SETTINGS.eventLeadMin),
+    talk_first: "1",
   };
   for (const k of USER_SETTING_KEYS) out[k] = m.get(k) ?? defaults[k] ?? null;
   return json({ settings: out, vapid_public_key: repo.env.VAPID_PUBLIC_KEY || null, vectorize: !!repo.env.VECTORIZE });
@@ -260,7 +261,7 @@ export async function putSettings(repo: Repo, req: Request, session?: Session): 
       if (s !== "all" && s !== "federal" && s !== "off") throw new HttpError(400, "bad_holidays");
     } else if (k === "event_lead_min") {
       if (!(EVENT_LEADS as readonly number[]).includes(Number(s)) || !/^\d+$/.test(s)) throw new HttpError(400, "bad_event_lead_min");
-    } else if (k === "tips_enabled" || k === "tips_ai" || k === "push_titles" || k === "tz_follow" || k === "tips_push") {
+    } else if (k === "tips_enabled" || k === "tips_ai" || k === "push_titles" || k === "tz_follow" || k === "tips_push" || k === "talk_first") {
       if (s !== "0" && s !== "1") throw new HttpError(400, `bad_${k}`);
     } else if (!HHMM.test(s)) throw new HttpError(400, `bad_${k}`);
     await setSetting(repo.db, k, val);

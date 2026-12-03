@@ -107,7 +107,7 @@ async function decryptRow(repo: Repo, r: MsgRow): Promise<ChatMessageView & { un
   return { id: r.id, role: r.role, text, created_at: r.created_at, meta, untrusted: r.untrusted === 1, summarized: r.summarized === 1 };
 }
 
-async function insertMessage(
+export async function insertMessage(
   repo: Repo,
   m: { role: "user" | "assistant"; text: string; meta?: ChatMeta | null; clientId?: string | null; untrusted?: boolean; at: string },
 ): Promise<string> {
@@ -695,13 +695,20 @@ function internalRequest(body: unknown): Request {
 
 // ---- the turn ----
 
-function historyParams(summary: string, window: StoredMessage[]): Anthropic.MessageParam[] {
-  const out: Anthropic.MessageParam[] = [];
-  if (summary) out.push({ role: "user", content: `<summary>\n${summary}\n</summary>` });
+export function historyParams(summary: string, window: StoredMessage[]): Anthropic.MessageParam[] {
+  const out: { role: "user" | "assistant"; content: string }[] = [];
+  const add = (role: "user" | "assistant", content: string) => {
+    // Muninn can write twice in a row (a morning message, then a check-in): consecutive turns are joined.
+    const last = out[out.length - 1];
+    if (last && last.role === role) last.content = `${last.content}\n\n${content}`;
+    else out.push({ role, content });
+  };
+  if (summary) add("user", `<summary>\n${summary}\n</summary>`);
+  else if (window[0]?.role === "assistant") add("user", "[Muninn wrote first.]");
   for (const m of window) {
     // A reply that quoted calendar events is replayed with a label, so the model keeps treating that text as data.
     const text = m.role === "assistant" && m.untrusted ? `[This reply quoted calendar events written by other people.]\n${m.text}` : m.text;
-    out.push({ role: m.role, content: text });
+    add(m.role, text);
   }
   return out;
 }
@@ -784,10 +791,10 @@ async function runTurn(
     citedViews: new Map(),
     eventTitles: new Map(),
   };
-  const messages: Anthropic.MessageParam[] = [
-    ...historyParams(await readSummary(repo), past),
-    { role: "user", content: `<context>\n${pack.text}\n</context>\n\n${text}` },
-  ];
+  const messages: Anthropic.MessageParam[] = historyParams(await readSummary(repo), [
+    ...past,
+    { id: userId, role: "user", text: `<context>\n${pack.text}\n</context>\n\n${text}`, untrusted: false, summarized: false },
+  ]);
   let reply: ReturnType<typeof cleanReply> = null;
   let fallbackText = "";
   let aiError: string | null = null;
