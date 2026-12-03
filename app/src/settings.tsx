@@ -272,6 +272,7 @@ function LifeSettings({ settings, onMsg }: { settings: Record<string, string | n
     home_lon: settings.home_lon ?? "",
     tips_enabled: settings.tips_enabled ?? "1",
     tips_ai: settings.tips_ai ?? "0",
+    planner_ai: settings.planner_ai ?? "1",
   });
   async function save(patch: Partial<typeof v>) {
     const next = { ...v, ...patch };
@@ -288,6 +289,12 @@ function LifeSettings({ settings, onMsg }: { settings: Record<string, string | n
     <section className="card">
       <h3>Suggestions and life</h3>
       <Toggle on={v.tips_enabled === "1"} label="Proactive suggestions" hint="Built by rules from what you told me; each shows why." onToggle={() => save({ tips_enabled: v.tips_enabled === "1" ? "0" : "1" })} />
+      <Toggle
+        on={v.planner_ai !== "0"}
+        label="Personal planning"
+        hint="Each morning one AI call reads your people, their likes and the next two weeks, and suggests what to do and when (a cake for a birthday morning, a card in time). About $1 a month."
+        onToggle={() => save({ planner_ai: v.planner_ai === "0" ? "1" : "0" })}
+      />
       <Toggle on={v.tips_ai === "1"} label="Natural wording" hint="One small AI call a day rewords new tips. Facts and numbers are checked by code." onToggle={() => save({ tips_ai: v.tips_ai === "1" ? "0" : "1" })} />
       <hr />
       <form

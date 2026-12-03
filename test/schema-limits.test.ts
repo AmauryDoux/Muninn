@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { zodOutputFormat } from "@anthropic-ai/sdk/helpers/zod";
 import { AdviceSchema, AnswerSchema, ParseSchema, TipWordingSchema } from "../worker/core/schema";
 import { z } from "zod";
+import { PlannerSchema } from "../worker/core/planner";
 import { GRAMMAR_BUDGET, grammarSize, PARSE_SCHEMAS, SCHEMA_LIMITS, schemaComplexity, toParseOutput, WireCaptureParseSchema } from "../worker/core/wire";
 
 const jsonOf = (s: unknown) => (zodOutputFormat(s as never) as unknown as { schema: unknown }).schema;
@@ -9,7 +10,7 @@ const jsonOf = (s: unknown) => (zodOutputFormat(s as never) as unknown as { sche
 describe("structured-output limits", () => {
   // The API rejects a request whose schema has >16 union params or >24 optional params ("Schema is too complex").
   // Every schema we send must fit, or every call silently falls back.
-  for (const [name, s] of [["parse_capture", PARSE_SCHEMAS.parse_capture], ["parse_recall", PARSE_SCHEMAS.parse_recall], ["answer", AnswerSchema], ["advice", AdviceSchema], ["tips", TipWordingSchema]] as const) {
+  for (const [name, s] of [["parse_capture", PARSE_SCHEMAS.parse_capture], ["parse_recall", PARSE_SCHEMAS.parse_recall], ["answer", AnswerSchema], ["advice", AdviceSchema], ["tips", TipWordingSchema], ["planner", PlannerSchema]] as const) {
     it(`${name} fits`, () => {
       const c = schemaComplexity(jsonOf(s));
       expect(c.unions).toBeLessThanOrEqual(SCHEMA_LIMITS.unions);

@@ -86,6 +86,8 @@ export interface Tip {
   title: string;
   body: string;
   wording: string | null;
+  /** Concrete things to do, with when ("This morning", "By Sat 6 Dec"). "Idea" steps are personal ideas. */
+  steps?: { when: string; text: string }[];
   because: Because[];
   domain: "none" | "health" | "finance" | "legal" | string;
   item_id: string | null;

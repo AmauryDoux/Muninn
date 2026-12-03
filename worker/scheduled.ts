@@ -17,10 +17,10 @@ import { buildSnapshot } from "./core/snapshot";
 import { embedNoteLessItems, maintainVectors } from "./vectors";
 import { buildReview, codeSummary } from "./routes/review";
 import { embed } from "./ai";
-import { refreshPatterns, refreshTips, refreshWeather } from "./advice";
+import { planDue, refreshPatterns, refreshTips, refreshWeather } from "./advice";
 import { fireTriggers } from "./engine";
 import { inQuietHours } from "./core/time";
-import { briefHasContent, briefNotice, eventNotice, reminderNotice, tipNotice, type BriefParts } from "./core/notify";
+import { briefHasContent, briefNotice, eventNotice, morningLine, reminderNotice, tipNotice, type BriefParts } from "./core/notify";
 import { eventsDue, nudgeSettings, pushRetryAt, tipPushDue, TIP_PUSH_MIN_SCORE, type EventRow, type NudgeSettings } from "./core/nudges";
 import { daySummary } from "./calendar";
 import { googleEvents } from "./google";
@@ -55,7 +55,8 @@ export async function runScheduled(env: Env, now = new Date()): Promise<void> {
   const at = (h: number) => p.hour === h && p.minute < 5;
   if (at(3)) await job("patterns", () => refreshPatterns(repo, now, rs.tz));
   if (at(5)) await job("weather", () => refreshWeather(repo));
-  if (at(6)) await job("tips", () => refreshTips(repo, now, rs.tz, true));
+  // The morning plan: from 6 AM, once a day (caught up on the next run if the 6 AM one was missed), before the brief.
+  if (await planDue(repo, now, rs.tz).catch(() => false)) await job("tips", () => refreshTips(repo, now, rs.tz, true, true));
   if (p.weekday === 0 && at(18)) await job("review", () => weeklyReviewPush(repo, rs, now));
   if (p.minute < 5) await housekeeping(env, now);
   if (p.minute < 5) await job("google-states", () => purgeGoogleStates(env.DB, repo.cipher, now));
@@ -136,8 +137,12 @@ async function reminders(repo: Repo, rs: ReturnType<typeof reminderSettings>, no
     }
   };
   const badge = g.today.length + g.overdue.length;
+  // The morning brief carries today's most timely suggestion ("This morning: candles on Emma's cake"), so what
+  // matters in the morning is said in the morning, not at the midday nudge.
+  const lead = plan.brief ? await morningSuggestion(repo, now, rs.tz) : null;
   const payload = plan.brief
     ? briefNotice({
+        suggestion: lead && showTitles ? lead.line : lead ? "A suggestion for today is waiting" : null,
         ...parts,
         titles: await titlesOf([...g.overdue, ...g.today].map((i) => i.id)),
         dates: parts.dates?.count ? { count: parts.dates.count, titles: showTitles ? (extras ?? (await briefExtras(repo, now, rs.tz))).dates : null } : null,
@@ -163,10 +168,33 @@ async function reminders(repo: Repo, rs: ReturnType<typeof reminderSettings>, no
   );
   await db.batch([
     ...stmts,
+    ...(lead ? [db.prepare("UPDATE tips SET pushed_at = ? WHERE id = ? AND pushed_at IS NULL").bind(iso, lead.id)] : []),
     db
       .prepare("INSERT INTO events (id, at, type, nudge_type, payload_json) VALUES (?, ?, 'push_sent', ?, ?)")
       .bind(crypto.randomUUID(), iso, plan.brief ? "brief" : "reminder", JSON.stringify({ items: plan.reminders.length, devices: delivered })),
   ]);
+}
+
+/**
+ * The suggestion worth leading the day with: something for today (a birthday, an appointment tomorrow, the planner's
+ * pick) that has not been pushed yet. Its first step is the line. Never throws: the brief goes out regardless.
+ */
+async function morningSuggestion(repo: Repo, now: Date, tz: string): Promise<{ id: string; line: string } | null> {
+  try {
+    const today = civilToIso(civilOf(now, tz));
+    const tips = await currentTips(repo, now, tz, 5);
+    if (!tips.length) return null;
+    const { results } = await repo.db
+      .prepare(`SELECT id, expires_on, pushed_at FROM tips WHERE id IN (${tips.map(() => "?").join(",")})`)
+      .bind(...tips.map((t) => t.id))
+      .all<{ id: string; expires_on: string | null; pushed_at: string | null }>();
+    const meta = new Map(results.map((r) => [r.id, r]));
+    const t = tips.find((x) => x.steps.length && !meta.get(x.id)?.pushed_at && (meta.get(x.id)?.expires_on ?? "9999") <= today && x.score >= TIP_PUSH_MIN_SCORE);
+    return t ? { id: t.id, line: morningLine(t.title, t.steps[0]) } : null;
+  } catch (e) {
+    console.warn("morning suggestion unavailable", e instanceof Error ? e.message : e);
+    return null;
+  }
 }
 
 /** "Happy Thanksgiving!" on a holiday, else null. Never throws: the brief must go out regardless. */
@@ -197,6 +225,7 @@ async function housekeeping(env: Env, now: Date) {
     db.prepare("DELETE FROM events WHERE type IN ('push_failed', 'push_gone', 'notice') AND at < ?").bind(new Date(now.getTime() - 30 * 86400_000).toISOString()),
     db.prepare("DELETE FROM settings WHERE key LIKE 'review:%' AND key < ?").bind(`review:${new Date(now.getTime() - 60 * 86400_000).toISOString().slice(0, 10)}`),
     db.prepare("DELETE FROM settings WHERE key LIKE 'brief:%' AND key < ?").bind(`brief:${new Date(now.getTime() - 3 * 86400_000).toISOString().slice(0, 10)}`),
+    db.prepare("DELETE FROM settings WHERE key LIKE 'plan:%' AND key < ?").bind(`plan:${new Date(now.getTime() - 3 * 86400_000).toISOString().slice(0, 10)}`),
     ...expired.map((r) => db.prepare("DELETE FROM settings WHERE key = ?").bind(r.key)),
   ]);
   await pruneChat(db, now);

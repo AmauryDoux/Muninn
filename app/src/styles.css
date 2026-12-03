@@ -307,6 +307,10 @@ ul.list { list-style: none; padding: 0; margin: 0; }
 .tip .t { font-size: 17px; font-weight: 700; margin: 6px 0 4px; }
 .tip .b { color: var(--muted); font-size: 15px; margin: 0; }
 .tip .row { margin-top: auto; padding-top: 12px; }
+.tip .steps { list-style: none; margin: 8px 0 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
+.tip .steps li { display: flex; flex-direction: column; gap: 1px; font-size: 15px; line-height: 1.35; }
+.tip .steps .when { font-size: 12px; font-weight: 700; letter-spacing: 0.02em; color: var(--indigo); }
+.tip .steps li.idea .when { color: var(--muted); }
 
 /* ---------- life ---------- */
 .dates { display: flex; gap: 10px; overflow-x: auto; margin: 6px calc(-1 * var(--gutter)); padding: 2px var(--gutter) 6px; scrollbar-width: none; scroll-snap-type: x mandatory; }

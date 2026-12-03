@@ -47,7 +47,7 @@ const fact = (id: string, subject_id: string | null, key: string, value: string,
 const byRule = (x: TipInput) => Object.fromEntries(generateTips(x).map((t) => [t.rule, t]));
 
 describe("date_prep", () => {
-  it("surfaces saved gift ideas before a birthday, with the reasons", () => {
+  it("plans a kid's birthday 12 days out: the celebration and the saved gift, with reasons", () => {
     const t = byRule(
       base({
         facts: [fact("f1", "emma", "birthday", "2018-12-06")],
@@ -55,21 +55,119 @@ describe("date_prep", () => {
       }),
     ).date_prep;
     expect(t.title).toBe("Emma's birthday is in 12 days (turns 8)");
-    expect(t.body).toBe("Ideas you saved: Blue Lego set.");
+    expect(t.steps).toEqual([
+      { when: "This week", text: "Plan the celebration with Emma: a party, friends over, or a day out" },
+      { when: "By Tue 1 Dec", text: "Get Blue Lego set (order online by then so it arrives in time)" },
+    ]);
     expect(t.because.map((b) => b.ref)).toEqual(["f1", "g1"]);
     expect(t.because[0].text).toContain("you told me on 1 Mar 2026");
-    expect(t.key).toBe("date_prep:f1:2026");
+    expect(t.key).toBe("date_prep:f1:2026:plan");
+    expect(t.expires).toBe("2026-11-28");
   });
-  it("falls back to what the person likes, then to a prompt", () => {
-    const likes = byRule(base({ facts: [fact("f1", "sarah", "birthday", "--12-01"), fact("f2", "sarah", "likes", "blue scarves")] })).date_prep;
-    expect(likes.body).toBe("No gift saved yet. You told me Sarah likes blue scarves.");
-    const none = byRule(base({ facts: [fact("f1", "sarah", "birthday", "--12-01")] })).date_prep;
-    expect(none.body).toContain("No gift ideas saved for Sarah yet");
+  it("on the morning of a kid's birthday: candles on their favourite cake, minding allergies", () => {
+    const t = byRule(
+      base({
+        today: parseCivil("2026-12-06")!,
+        facts: [fact("f1", "emma", "birthday", "2018-12-06"), fact("f2", "emma", "favorite_cake", "chocolate"), fact("f3", "emma", "allergies", "nuts"), fact("f4", "emma", "favorite_food", "pizza")],
+      }),
+    ).date_prep;
+    expect(t.title).toBe("Emma's birthday is today (turns 8)");
+    expect(t.steps[0]).toEqual({ when: "This morning", text: "Wake Emma with candles on the chocolate cake or breakfast and sing" });
+    expect(t.steps.at(-1)).toEqual({ when: "Tonight", text: "Dinner with Emma's favourite: pizza (mind allergies: nuts)" });
+    expect(t.body.startsWith("This morning: wake Emma with candles")).toBe(true);
+    expect(t.key).toBe("date_prep:f1:2026:day");
+    expect(t.score).toBe(100);
+    expect(t.because.map((b) => b.ref)).toEqual(expect.arrayContaining(["f2", "f3", "f4"]));
+  });
+  it("the evening before a partner's birthday, with the kids involved", () => {
+    const t = byRule(base({ today: parseCivil("2026-11-30")!, facts: [fact("f1", "sarah", "birthday", "--12-01"), fact("f2", "sarah", "likes", "blue scarves")] })).date_prep;
+    expect(t.title).toBe("Sarah's birthday is tomorrow");
+    expect(t.steps.map((s) => s.when)).toEqual(["Today", "Tomorrow at the latest", "Tonight"]);
+    expect(t.steps[1].text).toBe("Pick a gift around what Sarah likes: blue scarves, and wrap it tonight");
+    expect(t.steps[2].text).toContain("breakfast in bed");
+  });
+  it("a parent far away gets a card mailed in time, then a call with the kids", () => {
+    const people = [...base().people, { id: "mom", name: "Linda", relation: "mother" }];
+    const prep = byRule(base({ people, facts: [fact("f1", "mom", "birthday", "--11-30")] })).date_prep;
+    expect(prep.steps[0]).toEqual({ when: "Today", text: "Mail a card to Linda so it arrives on time" });
+    const day = byRule(base({ people, today: parseCivil("2026-11-30")!, facts: [fact("f1", "mom", "birthday", "--11-30")] })).date_prep;
+    expect(day.steps[0]).toEqual({ when: "This morning", text: "Call Linda and put Emma on to sing" });
+  });
+  it("a colleague gets a message, not a gift", () => {
+    const t = byRule(base({ today: parseCivil("2026-12-01")!, facts: [fact("f1", "boss", "birthday", "--12-01")] })).date_prep;
+    expect(t.steps).toEqual([{ when: "This morning", text: "Wish Dana a happy birthday, in person or with a short message" }]);
+  });
+  it("milestones get a bigger plan", () => {
+    const t = byRule(base({ facts: [fact("f1", "sarah", "birthday", "1986-12-10")] })).date_prep;
+    expect(t.title).toBe("Sarah's birthday is in 16 days (turns 40)");
+    expect(t.steps[0].text).toContain("Sarah turns 40: worth something bigger");
   });
   it("uses the partner for the user's own anniversary, and skips far or own birthdays", () => {
-    expect(byRule(base({ facts: [fact("f1", null, "anniversary", "2015-11-30")] })).date_prep.title).toBe("Your anniversary is in 6 days");
+    const a = byRule(base({ facts: [fact("f1", null, "anniversary", "2015-11-30")] })).date_prep;
+    expect(a.title).toBe("Your anniversary is in 6 days");
+    expect(a.steps.map((s) => s.text)).toContain("Confirm the babysitter");
     expect(byRule(base({ facts: [fact("f1", null, "birthday", "1990-11-30")] })).date_prep).toBeUndefined();
     expect(byRule(base({ facts: [fact("f1", "emma", "birthday", "2018-12-20")] })).date_prep).toBeUndefined();
+  });
+  it("picks up a birthday from a linked calendar, matched to a known person, without a fact", () => {
+    const t = byRule(base({ calendarOccasions: [{ date: "2026-11-25", person_id: "mike", key: "birthday" }] })).date_prep;
+    expect(t.title).toBe("Mike's birthday is tomorrow");
+    expect(t.because[0]).toEqual({ kind: "item", ref: null, text: "Mike's birthday is on your calendar for 25 Nov" });
+    // A fact for the same person wins: no duplicate.
+    const both = generateTips(base({ facts: [fact("f1", "mike", "birthday", "--11-25")], calendarOccasions: [{ date: "2026-11-25", person_id: "mike", key: "birthday" }] }));
+    expect(both.filter((x) => x.rule === "date_prep")).toHaveLength(1);
+  });
+});
+
+describe("holiday_prep", () => {
+  it("Christmas: order the saved gifts, ask about the rest", () => {
+    const t = byRule(
+      base({
+        today: parseCivil("2026-12-03")!,
+        holidays: [{ date: "2026-12-25", name: "Christmas Day" }],
+        items: [item({ id: "g1", subtype: "gift_idea", title: "Lego castle", person_id: "emma" })],
+      }),
+    ).holiday_prep;
+    expect(t.title).toBe("Christmas Day is in 22 days");
+    expect(t.steps[0]).toEqual({ when: "By Tue 15 Dec", text: "Order the gifts you saved: Lego castle for Emma" });
+    expect(t.steps[1].text).toBe("Still no idea for Sarah. Tell me what they like and I'll keep it");
+    expect(t.key).toBe("holiday_prep:Christmas Day:2026:plan");
+  });
+  it("Mother's Day: the kids make breakfast for their mother; nothing without the people it concerns", () => {
+    const t = byRule(base({ today: parseCivil("2027-05-09")!, holidays: [{ date: "2027-05-09", name: "Mother's Day" }] })).holiday_prep;
+    expect(t.steps).toEqual([{ when: "This morning", text: "Breakfast in bed for Sarah, served by Emma" }]);
+    expect(byRule(base({ people: [{ id: "mike", name: "Mike", relation: "friend" }], holidays: [{ date: "2026-12-14", name: "Valentine's Day" }] })).holiday_prep).toBeUndefined();
+  });
+  it("ignores holidays it has no plan for", () => {
+    expect(byRule(base({ holidays: [{ date: "2026-11-26", name: "Veterans Day" }] })).holiday_prep).toBeUndefined();
+  });
+});
+
+describe("event_prep", () => {
+  it("the day before an appointment: questions and what to bring", () => {
+    const t = byRule(base({ items: [item({ id: "a1", kind: "event", subtype: "appointment", title: "Dentist", date: "2026-11-25" })] })).event_prep;
+    expect(t.title).toBe("Tomorrow: Dentist");
+    expect(t.domain).toBe("health");
+    expect(t.steps).toHaveLength(2);
+    expect(byRule(base({ items: [item({ id: "a1", kind: "event", subtype: "appointment", title: "Dentist", date: "2026-11-27" })] })).event_prep).toBeUndefined();
+  });
+});
+
+describe("every rule gives concrete steps", () => {
+  it("no tip without at least one step", () => {
+    const all = generateTips(
+      base({
+        facts: [fact("f1", "emma", "birthday", "2018-12-06"), fact("s1", "emma", "shoe_size", "30", "2025-01-01T00:00:00Z")],
+        items: [
+          item({ id: "w", subtype: "warranty", title: "TV", attrs: { expires_on: "2026-12-10" } }),
+          item({ id: "d1", kind: "task", title: "Call dentist" }),
+          ...[1, 2, 3, 4, 5].map((n) => item({ id: `o${n}`, kind: "task", title: `Task ${n}`, overdue: true })),
+        ],
+        snoozeCounts: new Map([["d1", 3]]),
+      }),
+    );
+    expect(all.length).toBeGreaterThan(3);
+    for (const t of all) expect(t.steps.length, t.rule).toBeGreaterThan(0);
   });
 });
 
@@ -140,10 +238,12 @@ describe("other rules", () => {
 });
 
 describe("selection and feedback", () => {
-  const t = (rule: string, key: string, score: number) => ({ rule, key, score, title: "", body: "", because: [], domain: "none" as const, item_id: null, expires: "2026-12-01", keep: [] });
+  const t = (rule: string, key: string, score: number) => ({ rule, key, score, title: "", body: "", steps: [], because: [], domain: "none" as const, item_id: null, expires: "2026-12-01", keep: [] });
   it("weights by feedback, mutes ignored rules, one per rule, drops hidden", () => {
     expect(ruleWeight(undefined)).toBeCloseTo(2 / 3);
     expect(ruleWeight({ acted: 0, dismissed: 3 })).toBe(0);
+    // Planner suggestions are each about something else: dismissals lower them but never mute them all.
+    expect(ruleWeight({ acted: 0, dismissed: 3 }, "assistant")).toBeCloseTo(2 / 6);
     expect(ruleWeight({ acted: 4, dismissed: 1 })).toBeCloseTo(6 / 8);
     const out = selectTips([t("a", "a1", 90), t("a", "a2", 80), t("b", "b1", 70), t("c", "c1", 99), t("d", "d1", 50)], {
       hidden: new Set(["d1"]),

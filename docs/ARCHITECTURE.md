@@ -13,14 +13,14 @@ Worker ──▶ D1 (encrypted columns) · Workers AI (embeddings, Whisper) · A
 ## Code layout
 | Path | What |
 |---|---|
-| `worker/core/` | Pure logic, no I/O, unit-tested: civil dates (`civil.ts`), RRULE subset (`rrule.ts`), trigger scheduling (`triggers.ts`), categories and their attrs (`categories.ts`), money, streaks, clustering, seasonal + weather signals, patterns, tip rules (`tips.ts`), dates and time references, reminders and push planning, people matching, recall SQL builder, item grouping, cost estimates, model output schemas |
+| `worker/core/` | Pure logic, no I/O, unit-tested: civil dates (`civil.ts`), RRULE subset (`rrule.ts`), trigger scheduling (`triggers.ts`), categories and their attrs (`categories.ts`), money, streaks, clustering, seasonal + weather signals, patterns, tip rules (`tips.ts`), occasion playbooks (`occasions.ts`), planner validation (`planner.ts`), dates and time references, reminders and push planning, people matching, recall SQL builder, item grouping, cost estimates, model output schemas |
 | `worker/lib/` | Crypto (AES-GCM per field, HMAC), web push (VAPID + RFC 8291), HTTP helpers, settings, ULIDs, usage logging |
 | `worker/auth.ts` | Setup code, username + password, passkeys (SimpleWebAuthn), sessions, rate limits, fresh-check for sensitive screens |
 | `worker/engine.ts` | Life engine I/O: attrs, things, trigger sync and firing, recurring roll-forward |
 | `worker/advice.ts` | Tip refresh/selection, pattern and weather refresh |
 | `worker/ai.ts`, `worker/brief.ts`, `worker/chat.ts` | Every model call; `chat.ts` is the conversation (tools, summary, confirm and undo), its pure rules in `worker/core/chat.ts` |
 | `worker/routes/` | Capture/recall/advice, items, profile (people, facts, patterns), push, settings, usage, export |
-| `worker/scheduled.ts` | Trigger firing, reminders, morning brief, patterns (03:00), weather (05:00), tips (06:00), ideas digest (Sun 18:00), housekeeping, weekly backup; each job isolated |
+| `worker/scheduled.ts` | Trigger firing, reminders, morning brief, patterns (03:00), weather (05:00), tips and the daily planner (from 06:00, once a day), ideas digest (Sun 18:00), housekeeping, weekly backup; each job isolated |
 | `app/src/` | React 19 PWA |
 | `migrations/` | D1 schema |
 

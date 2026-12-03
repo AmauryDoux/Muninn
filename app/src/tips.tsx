@@ -4,6 +4,9 @@ import { api, type Tip } from "./api";
 import { Icon } from "./icons";
 import { DOMAIN_NOTE, Disclaimer, haptic } from "./ui";
 
+/** Rules whose body is only a summary of their steps: the steps are shown instead. */
+const STEP_BODY = new Set(["date_prep", "holiday_prep", "event_prep"]);
+
 export function Tips({ tips, onChange }: { tips: Tip[]; onChange: () => void }) {
   if (!tips.length) return null;
   return (
@@ -18,6 +21,7 @@ export function Tips({ tips, onChange }: { tips: Tip[]; onChange: () => void }) 
 function TipCard({ tip, onChange }: { tip: Tip; onChange: () => void }) {
   const [why, setWhy] = useState(false);
   const [gone, setGone] = useState(false);
+  const steps = tip.steps ?? [];
   async function act(action: "act" | "snooze" | "dismiss") {
     haptic();
     setGone(true);
@@ -32,10 +36,20 @@ function TipCard({ tip, onChange }: { tip: Tip; onChange: () => void }) {
   return (
     <article className="card tip hero">
       <div className="kicker">
-        <Icon name="sparkle" size={14} /> Suggestion
+        <Icon name="sparkle" size={14} /> {STEP_BODY.has(tip.rule) ? "Plan" : tip.rule === "assistant" ? "For you" : "Suggestion"}
       </div>
       {!tip.wording && <p className="t">{tip.title}</p>}
-      <p className="b">{tip.wording ?? tip.body}</p>
+      {(tip.wording || !STEP_BODY.has(tip.rule) || !steps.length) && <p className="b">{tip.wording ?? tip.body}</p>}
+      {steps.length > 0 && (
+        <ol className="steps">
+          {steps.map((s, i) => (
+            <li key={i} className={s.when === "Idea" ? "idea" : undefined}>
+              <span className="when">{s.when}</span>
+              <span>{s.text}</span>
+            </li>
+          ))}
+        </ol>
+      )}
       {why && (
         <ul className="because">
           {tip.because.map((b, i) => (

@@ -40,6 +40,7 @@ await build({
     contents: `
       export { PARSE_SCHEMAS } from "./worker/core/wire";
       export { AnswerSchema, AdviceSchema, TipWordingSchema } from "./worker/core/schema";
+      export { PlannerSchema } from "./worker/core/planner";
       export { zodOutputFormat } from "@anthropic-ai/sdk/helpers/zod";
       export { default as Anthropic } from "@anthropic-ai/sdk";`,
     resolveDir: process.cwd(),
@@ -63,6 +64,7 @@ const checks = [
   ["answer", parseModel, m.AnswerSchema],
   ["tips", parseModel, m.TipWordingSchema],
   ["advice", adviceModel, m.AdviceSchema],
+  ["planner", adviceModel, m.PlannerSchema],
 ];
 let failed = 0;
 for (const [name, model, schema] of checks) {
