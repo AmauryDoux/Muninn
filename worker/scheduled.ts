@@ -27,6 +27,7 @@ import { googleEvents } from "./google";
 import { currentTips } from "./advice";
 import { civilToIso } from "./core/time";
 import { getSetting, setSetting } from "./lib/settings";
+import { eveningTalk, followUpTalk, morningTalk, talkEnabled, type TalkPush } from "./talk";
 
 export async function runScheduled(env: Env, now = new Date()): Promise<void> {
   const settings = await getSettingsMap(env.DB);
@@ -58,6 +59,13 @@ export async function runScheduled(env: Env, now = new Date()): Promise<void> {
   // The morning plan: from 6 AM, once a day (caught up on the next run if the 6 AM one was missed), before the brief.
   if (await planDue(repo, now, rs.tz).catch(() => false)) await job("tips", () => refreshTips(repo, now, rs.tz, true, true));
   if (p.weekday === 0 && at(18)) await job("review", () => weeklyReviewPush(repo, rs, now));
+  // Muninn talks first: a morning message, an evening check-in, a question after appointments.
+  if (await talkEnabled(repo).catch(() => false)) {
+    const talkPush = talkPusher(repo, rs, now);
+    await job("talk-morning", () => morningTalk(repo, rs, now, googleEvents(repo)));
+    await job("talk-evening", () => eveningTalk(repo, rs, now, talkPush, googleEvents(repo)));
+    await job("talk-follow-up", () => followUpTalk(repo, rs, now, talkPush));
+  }
   if (p.minute < 5) await housekeeping(env, now);
   if (p.minute < 5) await job("google-states", () => purgeGoogleStates(env.DB, repo.cipher, now));
   await job("google", () => syncGoogle(env, repo.cipher, now));
@@ -267,6 +275,28 @@ async function weeklyReviewPush(repo: Repo, rs: ReturnType<typeof reminderSettin
 }
 
 /** A push that reached no device. Kept as an event (not `push_sent`) so the health view can show it. */
+/** Pushes for the chat's own messages: same gates as reminders (devices, back-off, quiet hours, the daily cap). */
+function talkPusher(repo: Repo, rs: ReturnType<typeof reminderSettings>, now: Date): TalkPush {
+  return async (kind, payload) => {
+    const db = repo.db;
+    if (!(await pushReady(repo)) || (await backingOff(repo, now))) return false;
+    if (inQuietHours(now, rs.tz, rs.quietStart, rs.quietEnd)) return false;
+    const sent = await sentToday(db, startOfLocalDay(civilOf(now, rs.tz), rs.tz));
+    if (sent.length >= rs.dailyCap) return false;
+    const iso = now.toISOString();
+    const delivered = await pushAll(repo, payload, now);
+    if (delivered === 0) {
+      await recordPushFailure(db, iso, `talk_${kind}`);
+      return false;
+    }
+    await db
+      .prepare("INSERT INTO events (id, at, type, nudge_type, payload_json) VALUES (?, ?, 'push_sent', ?, ?)")
+      .bind(crypto.randomUUID(), iso, `talk_${kind}`, JSON.stringify({ devices: delivered }))
+      .run();
+    return true;
+  };
+}
+
 async function recordPushFailure(db: D1Database, iso: string, nudge: string): Promise<void> {
   await db
     .prepare("INSERT INTO events (id, at, type, nudge_type, payload_json) VALUES (?, ?, 'push_failed', ?, '{}')")

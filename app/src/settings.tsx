@@ -184,6 +184,12 @@ export function Settings({ onSignedOut }: { onSignedOut: () => void }) {
           {field("evening_hour", "Evening reminders at", "time")}
         </div>
         <Toggle
+          on={form.talk_first !== "0"}
+          label="Muninn writes first"
+          hint="A plan for the day in the chat each morning, a check-in at the evening hour on what's still open, and a question after appointments. The check-in and questions are pushed, within the daily limit."
+          onToggle={() => setForm({ ...form, talk_first: form.talk_first === "0" ? "1" : "0" })}
+        />
+        <Toggle
           on={form.tips_push !== "0"}
           label="Daily suggestion"
           hint="Once a day, the best new suggestion (a birthday to prepare, a warranty ending, money owed). Each one is sent only once."
