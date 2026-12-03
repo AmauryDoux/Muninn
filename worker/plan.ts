@@ -1,11 +1,11 @@
 // Day plans: reads the day's calendar, open items and suggestions, and hands them to the pure planner
 // (core/dayplan.ts). Used by GET /api/plan and the chat's plan_day tool.
-import { currentTips } from "./advice";
+import { currentTips, forecastFor } from "./advice";
 import { calendarEntries, type EventSource } from "./calendar";
 import { itemDay } from "./core/day";
-import { planDay, type DayPlan, type PlanInput, type PlanTask } from "./core/dayplan";
+import { estimateMinutes, planDay, type DayPlan, type PlanInput, type PlanTask } from "./core/dayplan";
 import type { ReminderSettings } from "./core/reminders";
-import { addDays, civilOf, civilToIso, localParts, parseCivil, parseTime, startOfLocalDay, type CivilDate } from "./core/time";
+import { addDays, civilOf, civilToIso, localParts, parseCivil, parseTime, startOfLocalDay, weekdayOf, type CivilDate } from "./core/time";
 import { HttpError, json } from "./lib/http";
 import type { ItemRow, ItemView, Repo } from "./repo";
 
@@ -28,7 +28,7 @@ export function planDate(raw: string | null, now: Date, tz: string): CivilDate |
   return d;
 }
 
-const task = (v: ItemView): PlanTask => ({ id: v.id, title: v.title, place: v.place_hint, for: v.for_person?.name ?? null });
+const task = (v: ItemView): PlanTask => ({ id: v.id, title: v.title, place: v.place_hint, for: v.for_person?.name ?? null, minutes: estimateMinutes(v.title, v.subtype) });
 
 export async function buildPlan(repo: Repo, date: CivilDate, now: Date, rs: ReminderSettings, events?: EventSource): Promise<DayPlan> {
   const tz = rs.tz;
@@ -82,7 +82,7 @@ export async function buildPlan(repo: Repo, date: CivilDate, now: Date, rs: Remi
     if (v.status === "open" && v.snoozed_until && v.snoozed_until >= end) continue;
     const d = itemDay(v, tz);
     if (d?.date === iso && v.due_at) {
-      x.timed.push({ id: v.id, title: v.title, at: local(v.due_at), done: v.status === "done", minutes: v.subtype === "appointment" ? 60 : undefined });
+      x.timed.push({ id: v.id, title: v.title, at: local(v.due_at), done: v.status === "done", minutes: estimateMinutes(v.title, v.subtype) });
       continue;
     }
     if (v.status !== "open") continue;
@@ -108,6 +108,13 @@ export async function buildPlan(repo: Repo, date: CivilDate, now: Date, rs: Remi
     }
   }
 
+  x.review = weekdayOf(date) === 0;
+  try {
+    const f = await forecastFor(repo, iso);
+    if (f) x.weather = { tmin: f.tmin, tmax: f.tmax, rain: f.rain ?? null };
+  } catch {
+    /* weather is optional */
+  }
   if (isToday) {
     try {
       x.suggestions = (await currentTips(repo, now, tz, 3)).map((t) => ({ id: t.id, title: t.wording ?? t.title, steps: t.steps }));

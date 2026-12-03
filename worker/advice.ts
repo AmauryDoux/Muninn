@@ -7,6 +7,7 @@ import { calendarEntries } from "./calendar";
 import type { Attrs, Domain } from "./core/categories";
 import { holidayMode, notableDays } from "./core/holidays";
 import { calendarOccasions } from "./core/occasions";
+import { collectTrips } from "./core/trips";
 import { applyEnrich, planTips, plannerPrompt, validatePlan, type PlannerData, type StoredPlan } from "./core/planner";
 import { googleEvents } from "./google";
 import { computePatterns } from "./core/patterns";
@@ -71,15 +72,19 @@ async function tipInput(repo: Repo, now: Date, tz: string): Promise<TipInput> {
   const holidays = mode === "off" ? [] : notableDays(today, addDays(today, 28), tz, mode).filter((h) => !h.name.endsWith("(observed)")).map((h) => ({ date: h.date, name: h.name }));
   // Birthdays on a linked calendar, matched to people Muninn knows. Only ids and dates leave this step.
   let calOccasions: TipInput["calendarOccasions"] = [];
+  // Trips: the user's own items, and calendar events whose title looks like travel (matched, never copied).
+  let calTrips: { id: string; date: string; title: string }[] = [];
   try {
     const evs = await googleEvents(repo)(today, addDays(today, 21), tz);
     calOccasions = calendarOccasions(
       evs.flatMap((e) => (e.kind === "event" ? [{ date: e.date, title: e.title }] : [])),
       people,
     );
+    calTrips = evs.flatMap((e) => (e.kind === "event" ? [{ id: e.id, date: e.date, title: e.title }] : []));
   } catch {
     /* the calendar is optional */
   }
+  const trips = collectTrips(items, calTrips, today);
   return {
     today,
     localHour: localParts(now, tz).hour,
@@ -91,6 +96,7 @@ async function tipInput(repo: Repo, now: Date, tz: string): Promise<TipInput> {
     weather: await cachedWeather(repo),
     holidays,
     calendarOccasions: calOccasions,
+    trips,
   };
 }
 
@@ -366,11 +372,24 @@ export async function refreshWeather(repo: Repo): Promise<void> {
   const lat = Number(await getSetting(repo.db, "home_lat"));
   const lon = Number(await getSetting(repo.db, "home_lon"));
   if (!Number.isFinite(lat) || !Number.isFinite(lon) || (lat === 0 && lon === 0)) return;
-  const url = `https://api.open-meteo.com/v1/forecast?latitude=${lat.toFixed(2)}&longitude=${lon.toFixed(2)}&daily=temperature_2m_min,temperature_2m_max&forecast_days=7&timezone=auto`;
+  const url = `https://api.open-meteo.com/v1/forecast?latitude=${lat.toFixed(2)}&longitude=${lon.toFixed(2)}&daily=temperature_2m_min,temperature_2m_max,precipitation_probability_max&forecast_days=7&timezone=auto`;
   const res = await fetch(url, { headers: { Accept: "application/json" }, signal: AbortSignal.timeout(8000) });
   if (!res.ok) throw new Error(`weather ${res.status}`);
   const days = parseOpenMeteo(await res.json());
   if (days.length) await setSetting(repo.db, "weather", JSON.stringify({ at: new Date().toISOString(), days }));
+}
+
+/** The cached forecast for one day (YYYY-MM-DD), if the forecast is fresh and covers it. */
+export async function forecastFor(repo: Repo, date: string): Promise<DayForecast | null> {
+  const raw = await getSetting(repo.db, "weather");
+  if (!raw) return null;
+  try {
+    const w = JSON.parse(raw) as { at: string; days: DayForecast[] };
+    if (Date.now() - Date.parse(w.at) > 2 * DAY) return null;
+    return w.days.find((d) => d.date === date) ?? null;
+  } catch {
+    return null;
+  }
 }
 
 export async function cachedWeather(repo: Repo) {

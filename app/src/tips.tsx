@@ -5,7 +5,7 @@ import { Icon } from "./icons";
 import { DOMAIN_NOTE, Disclaimer, haptic } from "./ui";
 
 /** Rules whose body is only a summary of their steps: the steps are shown instead. */
-const STEP_BODY = new Set(["date_prep", "holiday_prep", "event_prep"]);
+const STEP_BODY = new Set(["date_prep", "holiday_prep", "event_prep", "trip_prep"]);
 
 export function Tips({ tips, onChange }: { tips: Tip[]; onChange: () => void }) {
   if (!tips.length) return null;

@@ -1,5 +1,13 @@
 # Progress and decisions
 
+## 2026-12-03: plans your days, part 2 (weather, durations, weekly review, trips)
+
+- **Asked by the user:** part 2 of day planning, together with calendar actions and Muninn talking first.
+- **Weather in the plan.** The daily forecast now also fetches the chance of rain (`precipitation_probability_max`, still Open-Meteo, still opt-in, still coordinates rounded to about 1 km). A plan shows the day's low, high and rain; with rain at 60% or more and an errand run, it says to take an umbrella. Units follow the phone's region (°F in the US).
+- **How long things take** is estimated by code from the kind and wording: calls, bookings, payments and orders 15 minutes; chores, repairs, cooking and workouts 60; appointments 60; the rest 30. Used for both timed items and tasks being fitted.
+- **Sunday weekly review:** on Sundays the plan holds 20 minutes from 17:00 for the review screen.
+- **Trips** (`worker/core/trips.ts`, pure): an open item that reads like travel ("Flight to Denver Friday", "Trip to Austin") or a calendar event whose title does, in the next two weeks. Calendar titles are only matched against words; the suggestion says "Your trip", never the event's text. Within 7 days it becomes a `trip_prep` suggestion with steps counted back from the first day: a packing list (days from the event's span, ID or boarding pass when flying, a warm layer when it is cold at home, a laundry bag for long trips), laundry and prescriptions and pets, check-in and charging the day before, leaving on the day.
+
 ## 2026-12-03: plans your days
 
 - **Asked by the user:** Muninn should plan days, not only list tasks ("plan my Saturday"), as the first of the assistant features he picked (then calendar and email, then talking first).
