@@ -682,11 +682,14 @@ export interface RuleFeedback {
 /**
  * Feedback weight per rule: the mean of a Beta(acted + 2, dismissed + 1) prior, i.e. starts at 2/3 and
  * moves with the user's taps. A rule dismissed 3+ times without a single act in the window is muted (0).
+ * The planner's suggestions ("assistant") are never muted as a whole: each one is about something different, and
+ * the planner already sees what was dismissed and avoids it, so three unrelated "Not useful" taps must not silence
+ * every personal suggestion for 90 days.
  */
-export function ruleWeight(fb: RuleFeedback | undefined): number {
+export function ruleWeight(fb: RuleFeedback | undefined, rule?: string): number {
   const a = fb?.acted ?? 0;
   const d = fb?.dismissed ?? 0;
-  if (d >= 3 && a === 0) return 0;
+  if (d >= 3 && a === 0 && rule !== "assistant") return 0;
   return (a + 2) / (a + d + 3);
 }
 
@@ -699,7 +702,7 @@ export function selectTips(tips: Tip[], opts: { hidden: Set<string>; feedback: R
   const perRule = new Map<string, number>();
   const ranked = tips
     .filter((t) => !opts.hidden.has(t.key))
-    .map((t) => ({ ...t, weighted: Math.round(t.score * ruleWeight(opts.feedback[t.rule]) * 100) / 100 }))
+    .map((t) => ({ ...t, weighted: Math.round(t.score * ruleWeight(opts.feedback[t.rule], t.rule) * 100) / 100 }))
     .filter((t) => t.weighted > 0)
     .sort((a, b) => b.weighted - a.weighted || a.key.localeCompare(b.key));
   const out: (Tip & { weighted: number })[] = [];

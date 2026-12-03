@@ -242,6 +242,8 @@ describe("selection and feedback", () => {
   it("weights by feedback, mutes ignored rules, one per rule, drops hidden", () => {
     expect(ruleWeight(undefined)).toBeCloseTo(2 / 3);
     expect(ruleWeight({ acted: 0, dismissed: 3 })).toBe(0);
+    // Planner suggestions are each about something else: dismissals lower them but never mute them all.
+    expect(ruleWeight({ acted: 0, dismissed: 3 }, "assistant")).toBeCloseTo(2 / 6);
     expect(ruleWeight({ acted: 4, dismissed: 1 })).toBeCloseTo(6 / 8);
     const out = selectTips([t("a", "a1", 90), t("a", "a2", 80), t("b", "b1", 70), t("c", "c1", 99), t("d", "d1", 50)], {
       hidden: new Set(["d1"]),
