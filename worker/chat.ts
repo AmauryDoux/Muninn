@@ -247,9 +247,21 @@ async function buildPack(repo: Repo, text: string, now: Date, rs: ReminderSettin
   }
 
   // Today's suggestions (code-computed from the user's own data), so the assistant can talk about them.
-  let tips: { title: string; body: string }[] = [];
+  let tips: { title: string; body: string; steps: string[] }[] = [];
   try {
-    tips = (await currentTips(repo, now, tz)).map((t) => ({ title: t.title, body: clip(t.wording ?? t.body, 300)! }));
+    tips = (await currentTips(repo, now, tz, 5)).map((t) => ({ title: t.title, body: clip(t.wording ?? t.body, 300)!, steps: t.steps.slice(0, 5).map((x) => `${x.when}: ${x.text}`) }));
+  } catch {
+    /* optional */
+  }
+
+  // Birthdays, anniversaries and holidays in the next two weeks (the user's own dates, no calendar event text), so
+  // the assistant can bring them up and plan for them without being asked.
+  let coming: { date: string; what: string }[] = [];
+  try {
+    coming = (await calendarEntries(repo, today, addDays(today, 14), tz))
+      .filter((e) => e.kind === "date" || e.kind === "holiday")
+      .slice(0, 20)
+      .map((e) => ({ date: e.date, what: e.title }));
   } catch {
     /* optional */
   }
@@ -264,6 +276,7 @@ async function buildPack(repo: Repo, text: string, now: Date, rs: ReminderSettin
     today: agenda.today.map((v) => compactItem(v, tz)),
     next_7_days: agenda.next_7_days.map((v) => compactItem(v, tz)),
     related_notes: related.map((v) => compactItem(v, tz)),
+    dates_next_14_days: coming,
     suggestions_shown_today: tips,
     calendar_events_today: eventsToday,
   };

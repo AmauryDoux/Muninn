@@ -7,6 +7,7 @@ import { liteCapture, toParseOutput, WireCaptureParseSchema, WireLiteSchema, Wir
 import { AdviceSchema, AnswerSchema, TipWordingSchema, type AdviceOut, type AnswerOut, type ParseOutput } from "./core/schema";
 import { civilOf, civilToIso, localParts } from "./core/time";
 import { logModelError, logUsage } from "./lib/usage";
+import { PLANNER_SYSTEM, PlannerSchema, type PlannerOut } from "./core/planner";
 
 const WEEKDAYS = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
 
@@ -295,5 +296,51 @@ export async function wordTips(env: Env, drafts: { id: string; draft: string }[]
   if (res.stop_reason === "refusal" || !res.parsed_output) return out;
   const ids = new Set(drafts.map((d) => d.id));
   for (const t of res.parsed_output.tips) if (ids.has(t.id)) out.set(t.id, t.text.trim());
+  return out;
+}
+
+/** Share of this month's AI budget already spent (0..1+). Optional extras stop early so captures keep working. */
+export async function budgetUsed(env: Env): Promise<number> {
+  const raw = (await env.DB.prepare("SELECT value FROM settings WHERE key = 'ai_budget_usd'").first<{ value: string }>())?.value;
+  const budget = raw ? Number(raw) : DEFAULT_AI_BUDGET_USD;
+  return budget > 0 ? (await monthSpend(env.DB)) / budget : 1;
+}
+
+/** The planner is an extra: it skips the day once this share of the monthly budget is spent. */
+export const PLANNER_BUDGET_SHARE = 0.7;
+
+/**
+ * The daily planner (see core/planner.ts): one call a morning on the advice model, the parse model if it declines.
+ * Returns the raw plan; the caller validates every id, name and date before anything is shown.
+ */
+export async function planDay(env: Env, prompt: string): Promise<PlannerOut | null> {
+  if (!env.ANTHROPIC_API_KEY) return null;
+  if ((await budgetUsed(env)) >= PLANNER_BUDGET_SHARE) {
+    console.log("planner skipped: most of this month's AI budget is spent");
+    return null;
+  }
+  const c = await client(env);
+  const call = async (model: string) => {
+    const res = await c.messages.parse({
+      model,
+      // Sonnet 5.5 cannot turn thinking off (see giveAdvice); low effort keeps the daily call around a cent.
+      max_tokens: 8000,
+      ...(model === env.PARSE_MODEL ? { thinking: { type: "disabled" as const } } : {}),
+      system: PLANNER_SYSTEM,
+      output_config: { effort: "low", format: zodOutputFormat(PlannerSchema) },
+      messages: [{ role: "user", content: prompt }],
+    });
+    await logUsage(env.DB, "planner", model, res.usage);
+    return res.stop_reason === "refusal" ? null : res.parsed_output;
+  };
+  const primary = env.ADVICE_MODEL || env.PARSE_MODEL;
+  let out: PlannerOut | null = null;
+  try {
+    out = await call(primary);
+  } catch (e) {
+    if (primary === env.PARSE_MODEL) throw e;
+    await logModelError(env.DB, "planner", e);
+  }
+  if (!out && primary !== env.PARSE_MODEL) out = await call(env.PARSE_MODEL);
   return out;
 }

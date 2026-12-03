@@ -1,5 +1,5 @@
 // Integration tests: the engine, tips and Life routes against the real schema (node:sqlite stand-in for D1).
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { currentTips, actOnTip, refreshTips } from "../worker/advice";
 import { addFactSmart, applyCategory, fireTriggers, syncItemTriggers } from "../worker/engine";
 import type { Env } from "../worker/env";
@@ -82,6 +82,9 @@ describe("firing", () => {
   });
 
   it("a settled debt stops its monthly nudge", async () => {
+    // Triggers are planned from the real clock: pin it, or the first monthly nudge moves on as the months pass.
+    vi.useFakeTimers({ toFake: ["Date"], now: new Date("2026-11-24T18:00:00Z") });
+    onTestFinished(() => void vi.useRealTimers());
     const mike = await repo.createPerson("Mike", "friend", []);
     const { item } = await body<{ item: { id: string } }>(await createLifeItem(repo, req({ subtype: "debt", title: "Lent Mike $40", for_person_id: mike.id, attrs: { direction: "they_owe_me", amount: "$40", since: "2026-11-01" } }), TZ));
     const t = await triggers();
@@ -93,6 +96,9 @@ describe("firing", () => {
   });
 
   it("repeating triggers move to the next occurrence", async () => {
+    // Triggers are planned from the real clock: pin it, or the first monthly nudge moves on as the months pass.
+    vi.useFakeTimers({ toFake: ["Date"], now: new Date("2026-11-24T18:00:00Z") });
+    onTestFinished(() => void vi.useRealTimers());
     const mike = await repo.createPerson("Mike", "friend", []);
     await createLifeItem(repo, req({ subtype: "debt", title: "Lent Mike", for_person_id: mike.id, attrs: { direction: "they_owe_me", amount: "40", since: "2026-11-01" } }), TZ);
     const at = new Date((await triggers())[0].next_fire_at as string);

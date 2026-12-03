@@ -1,4 +1,5 @@
 // Notification text. Pure: the cron passes decrypted titles only when the user allows titles in pushes.
+import { stepLine, type Step } from "./occasions";
 
 const MAX_TITLE = 60;
 const MAX_LISTED = 3;
@@ -51,6 +52,8 @@ export interface BriefParts {
   events?: { count: number; first: string | null } | null;
   /** Important dates in the next few days: titles with their day ("Emma's birthday Tue"), or null when titles are off. */
   dates?: { count: number; titles: string[] | null } | null;
+  /** Today's most timely suggestion, one line ("Emma's birthday is today: wake her with candles..."). */
+  suggestion?: string | null;
 }
 
 /** True when the brief has something worth a push. A day with nothing at all sends nothing. */
@@ -71,7 +74,14 @@ export function briefNotice(o: BriefParts): Notice {
     lines.push(n === 1 ? `1 event${o.events.first ? ` at ${o.events.first}` : ""}` : `${n} events${o.events.first ? `, first at ${o.events.first}` : ""}`);
   }
   if (o.dates?.count) lines.push(o.dates.titles?.length ? `Coming up: ${listTitles(o.dates.titles)}` : `${plural(o.dates.count, "date")} coming up`);
+  // The suggestion leads: it is the one thing in the brief that asks for action this morning.
+  if (o.suggestion) lines.unshift(o.suggestion.length > 140 ? `${o.suggestion.slice(0, 139)}…` : o.suggestion);
   return { title: o.holiday || "Morning brief", body: lines.join("\n"), url: "/?view=brief", tag: "brief", badge: o.today + o.overdue };
+}
+
+/** "Emma's birthday is today. This morning: wake Emma with candles on the cake and sing". */
+export function morningLine(title: string, step: Step): string {
+  return `${title}. ${stepLine(step)}`;
 }
 
 /** The daily suggestion: one tip, pushed once. Opens Today, where the tip can be acted on or dismissed. */

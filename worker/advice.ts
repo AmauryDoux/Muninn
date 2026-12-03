@@ -1,12 +1,18 @@
 // Proactive tips: build the rule input from the database, store candidates, apply the user's feedback.
-// Rules live in worker/core/tips.ts (pure, tested). The model only rewords, once a day, and its text is
-// discarded unless it keeps every number and name of the code-written draft.
-import { wordTips } from "./ai";
-import type { Attrs } from "./core/categories";
+// Rules live in worker/core/tips.ts (pure, tested) and build concrete steps for each suggestion. Once a morning the
+// planner (core/planner.ts) adds personal ideas and suggestions the rules can't see; every one of them is checked
+// against the user's own data by code. The optional rewording is discarded unless it keeps every number and name.
+import { planDay, wordTips } from "./ai";
+import { calendarEntries } from "./calendar";
+import type { Attrs, Domain } from "./core/categories";
+import { holidayMode, notableDays } from "./core/holidays";
+import { calendarOccasions } from "./core/occasions";
+import { applyEnrich, planTips, plannerPrompt, validatePlan, type PlannerData, type StoredPlan } from "./core/planner";
+import { googleEvents } from "./google";
 import { computePatterns } from "./core/patterns";
 import { parseOpenMeteo, weatherSignals, type DayForecast } from "./core/seasonal";
-import { generateTips, rewordIsFaithful, selectTips, type Because, type RuleFeedback, type TipInput, type TipItem } from "./core/tips";
-import { civilOf, civilToIso, localParts, startOfLocalDay } from "./core/time";
+import { generateTips, rewordIsFaithful, selectTips, type Because, type RuleFeedback, type Step, type Tip, type TipInput, type TipItem } from "./core/tips";
+import { addDays, civilOf, civilToIso, localParts, startOfLocalDay } from "./core/time";
 import { getSetting, setSetting } from "./lib/settings";
 import { ulid } from "./lib/ulid";
 import type { ItemRow, Repo } from "./repo";
@@ -61,6 +67,19 @@ async function tipInput(repo: Repo, now: Date, tz: string): Promise<TipInput> {
       /* skip */
     }
   }
+  const mode = holidayMode(await getSetting(db, "holidays"));
+  const holidays = mode === "off" ? [] : notableDays(today, addDays(today, 28), tz, mode).filter((h) => !h.name.endsWith("(observed)")).map((h) => ({ date: h.date, name: h.name }));
+  // Birthdays on a linked calendar, matched to people Muninn knows. Only ids and dates leave this step.
+  let calOccasions: TipInput["calendarOccasions"] = [];
+  try {
+    const evs = await googleEvents(repo)(today, addDays(today, 21), tz);
+    calOccasions = calendarOccasions(
+      evs.flatMap((e) => (e.kind === "event" ? [{ date: e.date, title: e.title }] : [])),
+      people,
+    );
+  } catch {
+    /* the calendar is optional */
+  }
   return {
     today,
     localHour: localParts(now, tz).hour,
@@ -70,13 +89,127 @@ async function tipInput(repo: Repo, now: Date, tz: string): Promise<TipInput> {
     snoozeCounts: new Map(snoozes.map((s) => [s.item_id, s.n])),
     patterns,
     weather: await cachedWeather(repo),
+    holidays,
+    calendarOccasions: calOccasions,
   };
 }
 
-/** Recompute candidate tips and store them. Cheap (no model) unless `reword` is set. */
-export async function refreshTips(repo: Repo, now: Date, tz: string, reword: boolean): Promise<void> {
+// ---- the daily planner ----
+
+const planKey = (date: string) => `plan:${date}`;
+
+async function loadPlan(repo: Repo, date: string): Promise<StoredPlan | null> {
+  const v = await getSetting(repo.db, planKey(date));
+  if (!v) return null;
+  try {
+    return JSON.parse(await repo.cipher.decrypt(v, planKey(date))) as StoredPlan;
+  } catch {
+    return null;
+  }
+}
+
+const WEEKDAY_NAMES = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
+const short = (s: string, n: number) => (s.length > n ? `${s.slice(0, n)}…` : s);
+
+/** What the planner sees: the user's own data only. Calendar event titles (written by others) are left out. */
+async function plannerData(repo: Repo, x: TipInput, tips: Tip[], now: Date, tz: string): Promise<{ data: PlannerData; ids: Set<string> }> {
+  const ids = new Set<string>();
+  const factOut = (f: TipInput["facts"][number]) => {
+    ids.add(f.id);
+    return { id: f.id, key: f.key, value: short(f.value, 120) };
+  };
+  const people = x.people
+    .filter((p) => p.relation !== "self")
+    .slice(0, 30)
+    .map((p) => ({ ...p, facts: x.facts.filter((f) => f.subject_type === "person" && f.subject_id === p.id).slice(0, 12).map(factOut) }));
+  const me = x.facts.filter((f) => f.subject_type === "me").slice(0, 25).map(factOut);
+  const names = new Map(x.people.map((p) => [p.id, p.name]));
+  const coming: PlannerData["coming"] = [];
+  for (const e of await calendarEntries(repo, x.today, addDays(x.today, 14), tz)) {
+    if (e.kind === "holiday") coming.push({ date: e.date, what: e.title, id: null });
+    else if (e.kind === "date") {
+      ids.add(e.fact_id);
+      coming.push({ date: e.date, what: e.title, id: e.fact_id });
+    } else if (e.kind === "item" && !e.done) {
+      ids.add(e.id);
+      coming.push({ date: e.date, what: short(e.title, 100), id: e.id });
+    }
+  }
+  const open = x.items
+    .filter((i) => i.status === "open")
+    .sort((a, b) => (a.date ?? "9999").localeCompare(b.date ?? "9999") || b.updated_at.localeCompare(a.updated_at))
+    .slice(0, 40)
+    .map((i) => {
+      ids.add(i.id);
+      return { id: i.id, title: short(i.title, 100), category: i.subtype, when: i.date, for: i.person_id ? (names.get(i.person_id) ?? null) : null };
+    });
+  const { results: gone } = await repo.db
+    .prepare("SELECT id, content_enc FROM tips WHERE status = 'dismissed' AND updated_at >= ? ORDER BY updated_at DESC LIMIT 10")
+    .bind(new Date(now.getTime() - 30 * DAY).toISOString())
+    .all<{ id: string; content_enc: string }>();
+  const dismissed: string[] = [];
+  for (const g of gone) {
+    try {
+      dismissed.push((JSON.parse(await repo.cipher.decrypt(g.content_enc, `tips:${g.id}:content`)) as { title: string }).title);
+    } catch {
+      /* skip */
+    }
+  }
+  const w = x.weather;
+  return {
+    data: {
+      today: x.today,
+      weekday: WEEKDAY_NAMES[localParts(now, tz).weekday],
+      people,
+      me,
+      coming,
+      open,
+      tips: tips.slice(0, 15),
+      dismissed,
+      weather: w ? JSON.stringify(w) : null,
+    },
+    ids,
+  };
+}
+
+/** One planner call for the day. Marked as tried first, so a failure is not retried every 5 minutes. */
+async function makePlan(repo: Repo, x: TipInput, tips: Tip[], now: Date, tz: string): Promise<StoredPlan | null> {
+  const date = civilToIso(x.today);
+  await setSetting(repo.db, "plan_tried", date);
+  try {
+    const { data, ids } = await plannerData(repo, x, tips, now, tz);
+    const raw = await planDay(repo.env, plannerPrompt(data));
+    if (!raw) return null;
+    const plan = validatePlan(raw, { today: x.today, ids, people: data.people.map((p) => p.name), tipKeys: new Set(tips.map((t) => t.key)) });
+    await setSetting(repo.db, planKey(date), await repo.cipher.encrypt(JSON.stringify(plan), planKey(date)));
+    return plan;
+  } catch (e) {
+    console.warn("planner failed", e instanceof Error ? e.message : e);
+    return null;
+  }
+}
+
+/** Whether today's plan still has to be made: enabled, not tried today, and past 6 in the morning. */
+export async function planDue(repo: Repo, now: Date, tz: string): Promise<boolean> {
+  if ((await getSetting(repo.db, "tips_enabled")) === "0" || (await getSetting(repo.db, "planner_ai")) === "0") return false;
+  if (localParts(now, tz).hour < 6) return false;
+  return (await getSetting(repo.db, "plan_tried")) !== civilToIso(civilOf(now, tz));
+}
+
+/** Recompute candidate tips and store them. Cheap (no model) unless `reword` or `plan` is set. */
+export async function refreshTips(repo: Repo, now: Date, tz: string, reword: boolean, plan = false): Promise<void> {
   const db = repo.db;
-  const candidates = generateTips(await tipInput(repo, now, tz));
+  const input = await tipInput(repo, now, tz);
+  let candidates = generateTips(input);
+  const date = civilToIso(input.today);
+  let stored = await loadPlan(repo, date);
+  if (plan && !stored) stored = await makePlan(repo, input, candidates, now, tz);
+  if (stored) {
+    const facts = new Map(input.facts.map((f) => [f.id, f]));
+    const items = new Map(input.items.map((i) => [i.id, i]));
+    const people = new Map(input.people.map((p) => [p.id, p]));
+    candidates = [...applyEnrich(candidates, stored, facts, items, people), ...planTips(stored, facts, items, people)];
+  }
   const { results: existing } = await db.prepare("SELECT id, key, status, snoozed_until FROM tips").all<{ id: string; key: string; status: string; snoozed_until: string | null }>();
   const byKey = new Map(existing.map((e) => [e.key, e]));
   const iso = now.toISOString();
@@ -89,7 +222,7 @@ export async function refreshTips(repo: Repo, now: Date, tz: string, reword: boo
     if (e && (e.status === "dismissed" || e.status === "acted")) continue; // the user's answer stands
     if (e && e.status === "snoozed" && e.snoozed_until && e.snoozed_until > iso) continue;
     const id = e?.id ?? ulid();
-    const content = await repo.cipher.encrypt(JSON.stringify({ title: t.title, body: t.body, because: t.because, keep: t.keep }), `tips:${id}:content`);
+    const content = await repo.cipher.encrypt(JSON.stringify({ title: t.title, body: t.body, steps: t.steps, because: t.because, keep: t.keep }), `tips:${id}:content`);
     if (e) {
       stmts.push(
         db.prepare("UPDATE tips SET status = 'active', score = ?, domain = ?, item_id = ?, content_enc = ?, expires_on = ?, snoozed_until = NULL, updated_at = ? WHERE id = ?").bind(t.score, t.domain, t.item_id, content, t.expires, iso, id),
@@ -129,6 +262,8 @@ export interface TipView {
   title: string;
   body: string;
   wording: string | null;
+  /** Concrete things to do, with when. Older stored tips have none. */
+  steps: Step[];
   because: Because[];
   domain: string;
   item_id: string | null;
@@ -161,20 +296,21 @@ export async function currentTips(repo: Repo, now: Date, tz: string, max = 3): P
     .bind(today)
     .all<{ id: string; rule: string; key: string; score: number; domain: string; item_id: string | null; content_enc: string; wording_enc: string | null; expires_on: string }>();
   const picked = selectTips(
-    results.map((r) => ({ rule: r.rule, key: r.key, score: r.score, title: "", body: "", because: [], domain: "none" as const, item_id: r.item_id, expires: r.expires_on, keep: [] })),
+    results.map((r) => ({ rule: r.rule, key: r.key, score: r.score, title: "", body: "", steps: [], because: [], domain: "none" as Domain, item_id: r.item_id, expires: r.expires_on, keep: [] })),
     { hidden: new Set(), feedback: await feedback(repo, now), max },
   );
   const byKey = new Map(results.map((r) => [r.key, r]));
   return Promise.all(
     picked.map(async (p) => {
       const r = byKey.get(p.key)!;
-      const c = JSON.parse(await repo.cipher.decrypt(r.content_enc, `tips:${r.id}:content`)) as { title: string; body: string; because: Because[] };
+      const c = JSON.parse(await repo.cipher.decrypt(r.content_enc, `tips:${r.id}:content`)) as { title: string; body: string; steps?: Step[]; because: Because[] };
       return {
         id: r.id,
         rule: r.rule,
         title: c.title,
         body: c.body,
         wording: r.wording_enc ? await repo.cipher.decrypt(r.wording_enc, `tips:${r.id}:wording`) : null,
+        steps: c.steps ?? [],
         because: c.because,
         domain: r.domain,
         item_id: r.item_id,

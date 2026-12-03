@@ -1,13 +1,32 @@
 // Proactive advice, computed by rules from what the user told Muninn and what it observed.
 // Pure: no I/O, no model. The model may later reword a tip, but the facts, numbers and the
 // "because" list come from here, so every tip can be traced to the memory it was built on.
-import { attrDate, attrMoney, attrNum, attrText, dateFactKind, reviewMonthsFor, type Attrs, type Domain } from "./categories";
+import { attrDate, attrMoney, attrNum, attrText, reviewMonthsFor, type Attrs, type Domain } from "./categories";
 import { addDays, addMonths, ageOn, cmp, diffDays, nextAnniversary, parseCivil, parseDateFact, type CivilDate } from "./civil";
 import { balances, formatMoney } from "./money";
 import { normPlace, WEEKDAYS } from "./patterns";
 import { describeWeather, weatherMatches, type WeatherSignals } from "./seasonal";
 import { studyStats } from "./streaks";
 import { daysUntil } from "./triggers";
+import {
+  anniversarySteps,
+  birthdaySteps,
+  holidayPlan,
+  HOLIDAY_LEAD,
+  inDays,
+  isKid,
+  isPartner,
+  phaseOf,
+  profileOf,
+  stepLine,
+  usedFacts,
+  type HolidayPerson,
+  type Phase,
+  type Profile,
+  type Step,
+} from "./occasions";
+
+export type { Step };
 
 export interface TipPerson {
   id: string;
@@ -50,6 +69,10 @@ export interface TipInput {
   snoozeCounts: Map<string, number>;
   patterns: Record<string, Record<string, unknown>>;
   weather: WeatherSignals | null;
+  /** Holidays and notable days in the next 4 weeks (respecting the user's holiday setting). */
+  holidays?: { date: string; name: string }[];
+  /** Birthdays and anniversaries found on linked calendars, matched to a known person (no event text). */
+  calendarOccasions?: { date: string; person_id: string; key: "birthday" | "anniversary" }[];
 }
 
 export interface Because {
@@ -64,6 +87,8 @@ export interface Tip {
   key: string;
   title: string;
   body: string;
+  /** Concrete things to do, in order, each with when to do it. Built by code; the model may add ideas later. */
+  steps: Step[];
   because: Because[];
   domain: Domain;
   /** 0..100 before feedback weighting. */
@@ -85,7 +110,6 @@ const told = (f: TipFact) => {
 const plural = (n: number, w: string) => `${n} ${w}${n === 1 ? "" : "s"}`;
 const list = (xs: string[]) => (xs.length <= 1 ? xs.join("") : `${xs.slice(0, -1).join(", ")} and ${xs[xs.length - 1]}`);
 const KIDS = new Set(["daughter", "son", "child"]);
-const PARTNER = new Set(["wife", "husband", "partner"]);
 
 /** Urgency in 0..1 for something `d` days away (today = 1, a month out = small). */
 function urgency(d: number): number {
@@ -95,55 +119,211 @@ function urgency(d: number): number {
 type Rule = (x: TipInput, ctx: Ctx) => Tip[];
 interface Ctx {
   person: Map<string, TipPerson>;
+  fact: Map<string, TipFact>;
   open: TipItem[];
 }
 
-const datePrep: Rule = (x, { person, open }) => {
-  const out: Tip[] = [];
+/** The people, facts and saved ideas a plan for this person draws on. */
+function personPlanInput(x: TipInput, ctx: Ctx, p: TipPerson) {
+  const facts = x.facts.filter((g) => g.subject_type === "person" && g.subject_id === p.id);
+  const profile = profileOf(facts);
+  const ideaItems = ctx.open.filter((i) => i.subtype === "gift_idea" && i.person_id === p.id);
+  return { profile, ideaItems, ideas: ideaItems.slice(0, 3).map((i) => i.title) };
+}
+
+function planBecause(ctx: Ctx, name: string, profile: Profile, ideaItems: TipItem[]): Because[] {
+  const out: Because[] = ideaItems.slice(0, 3).map((i) => ({ kind: "item" as const, ref: i.id, text: `you saved "${i.title}" as a gift idea for ${name}` }));
+  for (const f of usedFacts(profile)) {
+    const full = ctx.fact.get(f.id);
+    out.push({ kind: "fact", ref: f.id, text: `${name}: ${f.key.replace(/_/g, " ")} = ${f.value}${full ? told(full) : ""}` });
+  }
+  return out;
+}
+
+const stepsBody = (steps: Step[]) =>
+  steps
+    .slice(0, 2)
+    .map((s) => `${stepLine(s)}.`)
+    .join(" ");
+
+const PHASE_END: Record<Phase, number> = { plan: -8, prep: -3, eve: -1, day: 0 };
+
+interface Occasion {
+  key: "birthday" | "anniversary";
+  ref: string;
+  /** The fact it came from, or null when it came from a linked calendar. */
+  fact: TipFact | null;
+  person: TipPerson | null;
+  date: CivilDate;
+  born: number | null;
+}
+
+/** Birthdays and anniversaries in the next 3 weeks, from facts and from linked calendars (matched to a known person). */
+function occasions(x: TipInput, person: Map<string, TipPerson>): Occasion[] {
+  const out: Occasion[] = [];
+  const has = new Set<string>();
   for (const f of x.facts) {
-    const kind = dateFactKind(f.key);
-    if (!kind?.yearly || (f.key !== "birthday" && f.key !== "anniversary")) continue;
+    if (f.key !== "birthday" && f.key !== "anniversary") continue;
     const df = parseDateFact(f.value);
     if (!df) continue;
     const next = nextAnniversary(df, x.today);
-    const d = daysUntil(next, x.today);
-    if (d > 21) continue;
-    // Whose gift: the person; for the user's own anniversary, their partner.
-    const subject = f.subject_type === "person" && f.subject_id ? person.get(f.subject_id) : null;
-    const recipient = subject ?? (f.key === "anniversary" ? [...person.values()].find((p) => PARTNER.has(p.relation)) : null);
-    if (!recipient && f.key === "birthday") continue; // the user's own birthday: no gift prep
-    const name = recipient?.name ?? "your partner";
-    const what = f.key === "birthday" ? `${subject?.name ?? name}'s birthday` : "your anniversary";
-    const age = f.key === "birthday" && df.year ? ageOn({ year: df.year, month: df.month, day: df.day }, next) : null;
-    const ideas = open.filter((i) => i.subtype === "gift_idea" && recipient && i.person_id === recipient.id);
-    const likes = recipient ? x.facts.filter((g) => g.subject_type === "person" && g.subject_id === recipient.id && /like|favou?rite|want|wish|into|love/.test(g.key)) : [];
-    const because: Because[] = [{ kind: "fact", ref: f.id, text: `${what} is ${day(next)}${told(f)}` }];
-    let body: string;
-    if (ideas.length) {
-      body = `Ideas you saved: ${list(ideas.slice(0, 3).map((i) => i.title))}.`;
-      for (const i of ideas.slice(0, 3)) because.push({ kind: "item", ref: i.id, text: `you noted "${i.title}" for ${name}` });
-    } else if (likes.length) {
-      body = `No gift saved yet. You told me ${name} likes ${list(likes.slice(0, 3).map((l) => l.value))}.`;
-      for (const l of likes.slice(0, 3)) because.push({ kind: "fact", ref: l.id, text: `${name}: ${l.key.replace(/_/g, " ")} = ${l.value}${told(l)}` });
+    if (daysUntil(next, x.today) > 21) continue;
+    const p = f.subject_type === "person" && f.subject_id ? (person.get(f.subject_id) ?? null) : null;
+    out.push({ key: f.key, ref: f.id, fact: f, person: p, date: next, born: df.year });
+    has.add(`${p?.id ?? "me"}:${f.key}`);
+  }
+  for (const c of x.calendarOccasions ?? []) {
+    const p = person.get(c.person_id);
+    const d = parseCivil(c.date);
+    if (!p || !d || has.has(`${p.id}:${c.key}`)) continue;
+    const away = daysUntil(d, x.today);
+    if (away < 0 || away > 21) continue;
+    has.add(`${p.id}:${c.key}`);
+    out.push({ key: c.key, ref: `cal-${p.id}`, fact: null, person: p, date: d, born: null });
+  }
+  return out;
+}
+
+const datePrep: Rule = (x, ctx) => {
+  const { person } = ctx;
+  const out: Tip[] = [];
+  const everyone = [...person.values()];
+  const kids = everyone.filter((p) => isKid(p.relation));
+  const partner = everyone.find((p) => isPartner(p.relation)) ?? null;
+  for (const o of occasions(x, person)) {
+    const d = daysUntil(o.date, x.today);
+    const phase = phaseOf(d);
+    if (!phase) continue;
+    // Whose day: the person; the user's own anniversary is celebrated with their partner; the user's own birthday is not planned.
+    const isOwnAnniversary = o.key === "anniversary" && !o.person;
+    if (o.key === "birthday" && !o.person) continue;
+    if (o.person?.relation === "self") continue;
+    const subject = o.person ?? partner;
+    const name = subject?.name ?? "your partner";
+    const plan = subject ? personPlanInput(x, ctx, subject) : { profile: profileOf([]), ideaItems: [] as TipItem[], ideas: [] as string[] };
+    const age = o.key === "birthday" && o.born ? ageOn({ year: o.born, month: o.date.month, day: o.date.day }, o.date) : null;
+    let steps: Step[];
+    let what: string;
+    if (o.key === "birthday") {
+      what = `${name}'s birthday`;
+      steps = birthdaySteps({
+        name,
+        relation: o.person!.relation,
+        age,
+        daysAway: d,
+        date: o.date,
+        today: x.today,
+        profile: plan.profile,
+        ideas: plan.ideas,
+        kids: isKid(o.person!.relation) ? [] : kids.filter((k) => k.id !== o.person!.id).map((k) => k.name),
+        partner: partner && partner.id !== o.person!.id ? partner.name : null,
+      });
+    } else if (isOwnAnniversary || (o.person && isPartner(o.person.relation))) {
+      what = "your anniversary";
+      const years = o.born ? o.date.year - o.born : null;
+      steps = anniversarySteps({ partner: name, years, daysAway: d, date: o.date, today: x.today, profile: plan.profile, ideas: plan.ideas, hasKids: kids.length > 0 });
     } else {
-      body = `No gift ideas saved for ${name} yet. When they mention something they like, tell me and I'll keep it for this.`;
+      // Someone else's anniversary (parents, friends): a card in time and a call on the day.
+      what = `${name}'s anniversary`;
+      steps =
+        phase === "day" ? [{ when: "Today", text: `Call or message ${name}` }] : phase === "prep" && d >= 4 ? [{ when: "Today", text: `Mail ${name} a card so it arrives on time` }] : [];
     }
-    const when = d === 0 ? "is today" : d === 1 ? "is tomorrow" : `is in ${d} days`;
+    if (!steps.length) continue;
+    const because: Because[] = [
+      o.fact
+        ? { kind: "fact", ref: o.fact.id, text: `${what} is ${day(o.date)}${told(o.fact)}` }
+        : { kind: "item", ref: null, text: `${what} is on your calendar for ${day(o.date)}` },
+      ...planBecause(ctx, name, plan.profile, plan.ideaItems),
+    ];
+    const title = `${what[0].toUpperCase()}${what.slice(1)} ${inDays(d)}${age ? ` (turns ${age})` : ""}`;
     out.push({
       rule: "date_prep",
-      key: `date_prep:${f.id}:${next.year}`,
-      title: `${what[0].toUpperCase()}${what.slice(1)} ${when}${age ? ` (turns ${age})` : ""}`,
-      body,
+      key: `date_prep:${o.ref}:${o.date.year}:${phase}`,
+      title,
+      body: stepsBody(steps),
+      steps,
       because,
       domain: "none",
       score: 60 + 40 * urgency(d - 3),
-      item_id: ideas[0]?.id ?? null,
-      expires: iso(next),
-      keep: [name, ...ideas.slice(0, 3).map((i) => i.title)],
+      item_id: plan.ideaItems[0]?.id ?? null,
+      expires: iso(addDays(o.date, PHASE_END[phase])),
+      keep: [name, ...plan.ideas],
     });
   }
   return out;
 };
+
+const holidayPrep: Rule = (x, ctx) => {
+  const out: Tip[] = [];
+  const people: HolidayPerson[] = [...ctx.person.values()]
+    .filter((p) => p.relation !== "self")
+    .map((p) => {
+      const { profile, ideas } = personPlanInput(x, ctx, p);
+      return { ...p, profile, ideas };
+    });
+  for (const h of x.holidays ?? []) {
+    const date = parseCivil(h.date);
+    if (!date) continue;
+    const d = daysUntil(date, x.today);
+    const plan = holidayPlan(h.name, d, date, people);
+    if (!plan?.steps.length) continue;
+    const phase = phaseOf(d, HOLIDAY_LEAD[h.name])!;
+    const because: Because[] = [{ kind: "item", ref: null, text: `${h.name} is ${day(date)}` }];
+    for (const p of plan.for.slice(0, 4)) {
+      const src = people.find((q) => q.id === p.id)!;
+      const ideaItems = ctx.open.filter((i) => i.subtype === "gift_idea" && i.person_id === p.id);
+      because.push(...planBecause(ctx, src.name, src.profile, ideaItems).slice(0, 2));
+    }
+    out.push({
+      rule: "holiday_prep",
+      key: `holiday_prep:${h.name}:${date.year}:${phase}`,
+      title: `${h.name} ${inDays(d)}`,
+      body: stepsBody(plan.steps),
+      steps: plan.steps,
+      because,
+      domain: "none",
+      score: 50 + 40 * urgency(d - 3),
+      item_id: null,
+      expires: iso(addDays(date, phase === "plan" ? -Math.min(8, d) : PHASE_END[phase])),
+      keep: plan.for.slice(0, 3).map((p) => p.name),
+    });
+  }
+  return out;
+};
+
+/** The day before an appointment or an event you noted: what to get ready tonight. */
+const eventPrep: Rule = (x, { open, person }) =>
+  open
+    .filter((i) => (i.subtype === "appointment" || i.subtype === "occasion") && i.date)
+    .flatMap((i) => {
+      const d = daysUntil(parseCivil(i.date!)!, x.today);
+      if (d !== 1) return [];
+      const who = i.person_id ? person.get(i.person_id) : null;
+      const health = i.subtype === "appointment";
+      const steps: Step[] = health
+        ? [
+            { when: "Tonight", text: `Write down your questions and anything that changed since last time${who && who.relation !== "self" ? ` for ${who.name}` : ""}` },
+            { when: "Tomorrow", text: "Bring your insurance card and a list of medication you take" },
+          ]
+        : [
+            { when: "Tonight", text: `Get ready for ${i.title}: what to bring${who ? `, a gift or card for ${who.name}` : ""}, and how you're getting there` },
+          ];
+      return [
+        {
+          rule: "event_prep",
+          key: `event_prep:${i.id}:${i.date}`,
+          title: `Tomorrow: ${i.title}`,
+          body: stepsBody(steps),
+          steps,
+          because: [{ kind: "item" as const, ref: i.id, text: `you noted "${i.title}" for ${day(parseCivil(i.date!)!)}` }],
+          domain: (health ? "health" : "none") as Domain,
+          score: 65,
+          item_id: i.id,
+          expires: i.date!,
+          keep: [i.title],
+        },
+      ];
+    });
 
 const snoozeHabit: Rule = (x, { open }) => {
   const out: Tip[] = [];
@@ -159,6 +339,10 @@ const snoozeHabit: Rule = (x, { open }) => {
       key: `snooze_habit:${it.id}:${Math.floor(n / 3)}`,
       title: `You've snoozed "${it.title}" ${n} times`,
       body: better.trim(),
+      steps: [
+        { when: typeof dh?.hour === "number" ? `Today around ${String(dh.hour).padStart(2, "0")}:00` : "Today", text: `Spend 5 minutes on the smallest first step of "${it.title}"` },
+        { when: "Or", text: "Drop it if it no longer matters" },
+      ],
       because,
       domain: "none",
       score: 40 + Math.min(30, n * 5),
@@ -192,6 +376,7 @@ const staleFacts: Rule = (x, { person }) => {
       key: `stale_fact:${pid}:${fs.map((f) => f.id).sort().join(",")}`,
       title: `Check ${p.name}'s details`,
       body: `Kids change fast. These are getting old: ${list(keys.slice(0, 4))}. Still right?`,
+      steps: [{ when: "Next time you're together", text: `Check ${p.name}'s ${list(fs.slice(0, 3).map((f) => f.key.replace(/_/g, " ")))} and tell me what changed` }],
       because: fs.slice(0, 4).map((f) => ({ kind: "fact" as const, ref: f.id, text: `${p.name}: ${f.key.replace(/_/g, " ")} = ${f.value}${told(f)}` })),
       domain: "none",
       score: 35,
@@ -218,6 +403,10 @@ const warrantyEnding: Rule = (x, { open }) =>
           key: `warranty_ending:${i.id}`,
           title: `${i.title}: warranty ends ${d === 0 ? "today" : `in ${d} days`}`,
           body: `If anything is wrong with it, claim before ${day(end)}${store ? ` (bought at ${store})` : ""}. Afterwards repairs are on you.`,
+          steps: [
+            { when: "This week", text: `Test ${i.title} properly: every function, any noise, scratch or fault` },
+            { when: `Before ${day(end)}`, text: `If anything is off, find the receipt and claim${store ? ` with ${store}` : ""}` },
+          ],
           because: [{ kind: "item" as const, ref: i.id, text: `you logged the warranty for "${i.title}" ending ${day(end)} ${end.year}` }],
           domain: "finance" as Domain,
           score: 50 + 40 * urgency(d),
@@ -250,6 +439,9 @@ const debtAging: Rule = (x, { open, person }) => {
       body: theyOwe
         ? `It's been ${plural(weeks, "week")}. A light "no rush, but…" message usually does it.`
         : `It's been ${plural(weeks, "week")}. Settling small debts quickly keeps things easy.`,
+      steps: theyOwe
+        ? [{ when: "Today", text: `Send ${who} a light message: "Hey, no rush, but could you send me the ${amt} when you get a chance?"` }]
+        : [{ when: "Today", text: `Pay ${who} back the ${amt}, then mark it settled here` }],
       because: mine.slice(0, 4).map((d) => ({ kind: "item" as const, ref: d.i.id, text: `"${d.i.title}" on ${day(d.since)}` })),
       domain: "finance",
       score: 30 + Math.min(40, weeks * 3),
@@ -279,6 +471,7 @@ const errandGroup: Rule = (x, { open }) => {
       key: `errand_group:${place}:${items.map((i) => i.id).sort().join(",")}`,
       title: `${items.length} things need a ${place}`,
       body: `${list(items.slice(0, 4).map((i) => i.title))}. One trip covers them${ed?.name ? `, maybe ${ed.name} as usual` : ""}.`,
+      steps: [{ when: ed?.name ? `${ed.name}` : "Next time you go out", text: `One trip to the ${place} for all ${items.length}` }],
       because,
       domain: "none",
       score: 30 + items.length * 8,
@@ -302,6 +495,7 @@ const errandBatching: Rule = (x) => {
       key: `errand_batching:${x.today.year}-${x.today.month}`,
       title: `About ${t.per_week} store runs a week`,
       body: `They're spread over ${t.days_per_week} days a week. Grouping them on ${dayName} could save about ${plural(save, "trip")} a week.`,
+      steps: [{ when: `This ${dayName}`, text: "Collect the week's errands and do them in one go" }],
       because: [{ kind: "pattern", ref: "errand_trips", text: `in the last 4 weeks you completed errands on about ${t.days_per_week} different days a week` }],
       domain: "none",
       score: 30,
@@ -321,6 +515,10 @@ const overduePile: Rule = (x, { open }) => {
       key: `overdue_pile:${iso(x.today)}`,
       title: `${od.length} things are overdue`,
       body: "Five minutes of triage helps: do one now, give each of the rest a new day, and drop what no longer matters.",
+      steps: [
+        { when: "Now", text: `Do the one that matters most${od[0] ? `, maybe "${od[0].title}"` : ""}` },
+        { when: "Then", text: "Give each of the rest a new day, and drop what no longer matters" },
+      ],
       because: od.slice(0, 3).map((i) => ({ kind: "item" as const, ref: i.id, text: `"${i.title}" is overdue` })),
       domain: "none",
       score: 45 + Math.min(30, od.length * 2),
@@ -344,6 +542,10 @@ const followUpDue: Rule = (x, { open, person }) =>
           key: `follow_up_due:${i.id}:${i.date}`,
           title: `${by ? `${by.name} expects ` : ""}"${i.title}" ${d === 0 ? "today" : d === 1 ? "tomorrow" : "in 2 days"}`,
           body: "Block 30 minutes for it now, or send a short heads-up if it will slip.",
+          steps: [
+            { when: d === 0 ? "This morning" : "Today", text: `Block 30 minutes for "${i.title}"` },
+            { when: "If it will slip", text: `Send ${by ? by.name : "them"} a short heads-up with a new date` },
+          ],
           because: [{ kind: "item" as const, ref: i.id, text: `you noted "${i.title}"${by ? ` for ${by.name}` : ""}, due ${day(parseCivil(i.date!)!)}` }],
           domain: "none" as Domain,
           score: 55 + 30 * urgency(d) + (by && (by.relation === "boss" || by.relation === "colleague") ? 10 : 0),
@@ -368,6 +570,7 @@ const study: Rule = (x) => {
       key: `study_streak:${iso(x.today)}`,
       title: `Keep your ${s.current}-day study streak`,
       body: "Even one 20-minute lab today keeps it going.",
+      steps: [{ when: "Tonight", text: "One 20-minute lab or chapter" }],
       because: [{ kind: "pattern", ref: null, text: `you logged study sessions ${s.current} days in a row` }],
       domain: "none",
       score: 50,
@@ -381,6 +584,7 @@ const study: Rule = (x) => {
       key: `study_gap:${s.last}`,
       title: `${s.daysSinceLast} days since your last study session`,
       body: certs.length ? `Short, regular sessions beat cramming for ${certs[0].title}. Book one tonight?` : "Short, regular sessions beat cramming. Book one tonight?",
+      steps: [{ when: "Tonight", text: "30 minutes, one topic, then log it here" }],
       because: [{ kind: "pattern", ref: null, text: `your last logged session was on ${day(parseCivil(s.last!)!)}` }],
       domain: "none",
       score: 35 + Math.min(25, s.daysSinceLast),
@@ -403,6 +607,7 @@ const study: Rule = (x) => {
       key: `cert_cpe:${c.id}:${done}`,
       title: `${c.title}: ${left} CPE to go`,
       body: `That's about ${Math.ceil(left / months)} a month until ${day(end)} ${end.year}.`,
+      steps: [{ when: "This month", text: `Get ${Math.ceil(left / months)} CPE: a webinar, a conference talk or a course module` }],
       because: [{ kind: "item", ref: c.id, text: `you logged ${done} of ${need} CPE for ${c.title}, expiring ${day(end)} ${end.year}` }],
       domain: "none",
       score: 35 + 40 * urgency(d / 4),
@@ -431,6 +636,7 @@ const weather: Rule = (x, { open }) => {
           key: `weather:${i.id}:${x.today.year}-${x.today.month}`,
           title: `Good week for: ${i.title}`,
           body: `The forecast says ${why}.`,
+          steps: [{ when: "This week", text: i.title }],
           because: [
             { kind: "weather" as const, ref: null, text: `forecast for your home: ${why}` },
             { kind: "item" as const, ref: i.id, text: `"${i.title}" is on your seasonal checklist` },
@@ -447,6 +653,8 @@ const weather: Rule = (x, { open }) => {
 
 export const RULES: Record<string, Rule> = {
   date_prep: datePrep,
+  holiday_prep: holidayPrep,
+  event_prep: eventPrep,
   snooze_habit: snoozeHabit,
   stale_fact: staleFacts,
   warranty_ending: warrantyEnding,
@@ -460,7 +668,7 @@ export const RULES: Record<string, Rule> = {
 };
 
 export function generateTips(x: TipInput): Tip[] {
-  const ctx: Ctx = { person: new Map(x.people.map((p) => [p.id, p])), open: x.items.filter((i) => i.status === "open") };
+  const ctx: Ctx = { person: new Map(x.people.map((p) => [p.id, p])), fact: new Map(x.facts.map((f) => [f.id, f])), open: x.items.filter((i) => i.status === "open") };
   const out: Tip[] = [];
   for (const rule of Object.values(RULES)) out.push(...rule(x, ctx));
   return out;
@@ -497,7 +705,7 @@ export function selectTips(tips: Tip[], opts: { hidden: Set<string>; feedback: R
   const out: (Tip & { weighted: number })[] = [];
   for (const t of ranked) {
     const n = perRule.get(t.rule) ?? 0;
-    if (n >= (t.rule === "date_prep" ? 2 : 1)) continue;
+    if (n >= (t.rule === "date_prep" || t.rule === "assistant" ? 2 : 1)) continue;
     perRule.set(t.rule, n + 1);
     out.push(t);
     if (out.length >= max) break;
