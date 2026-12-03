@@ -10,7 +10,8 @@ type Block =
   | { kind: "event"; start: number; end: number; title: string; ref: string; location: string | null }
   | { kind: "item"; start: number; end: number; title: string; ref: string; done: boolean }
   | { kind: "task"; start: number; end: number; title: string; ref: string; why: "overdue" | "due" | "anytime"; for: string | null }
-  | { kind: "errands"; start: number; end: number; place: string; title: string; stops: { id: string; title: string }[] };
+  | { kind: "errands"; start: number; end: number; place: string; title: string; stops: { id: string; title: string }[] }
+  | { kind: "review"; start: number; end: number; title: string };
 
 export interface DayPlan {
   date: string;
@@ -20,6 +21,7 @@ export interface DayPlan {
   allDay: { id: string; title: string }[];
   moments: { kind: "holiday" | "date"; title: string; ref: string | null }[];
   suggestions: { id: string; title: string; steps: { when: string; text: string }[] }[];
+  weather: { tmin: number; tmax: number; rain: number | null } | null;
   later: { id: string; title: string; why: "overdue" | "due" | "anytime" | "errand" }[];
   free: number;
   longestFree: { start: number; end: number } | null;
@@ -44,6 +46,24 @@ function dayLabel(d: string, today: string): string {
 
 function longDay(d: string): string {
   return new Intl.DateTimeFormat(undefined, { timeZone: "UTC", weekday: "long", month: "long", day: "numeric" }).format(toDate(d));
+}
+
+/** Fahrenheit where the locale's region is the US (or a few others that use it), else Celsius. */
+function useFahrenheit(): boolean {
+  try {
+    const region = new Intl.Locale(navigator.language).maximize().region;
+    return ["US", "LR", "MM", "BS", "BZ", "KY", "PW"].includes(region ?? "");
+  } catch {
+    return false;
+  }
+}
+
+/** "48 to 61°F, rain 70%" from a forecast in Celsius. */
+export function weatherLine(w: { tmin: number; tmax: number; rain: number | null }): string {
+  const f = useFahrenheit();
+  const t = (c: number) => Math.round(f ? (c * 9) / 5 + 32 : c);
+  const rain = w.rain != null && w.rain >= 30 ? `, rain ${w.rain}%` : "";
+  return `${t(w.tmin)} to ${t(w.tmax)}°${f ? "F" : "C"}${rain}`;
 }
 
 const hours = (m: number) => (m >= 90 ? `${Math.round(m / 30) / 2} hours` : `${m} min`);
@@ -72,6 +92,19 @@ function BlockRow({ b, past }: { b: Block; past?: boolean }) {
           ))}
         </span>
       </div>
+    );
+  }
+  if (b.kind === "review") {
+    return (
+      <a className={past ? "plan-row past" : "plan-row"} href="#/review">
+        {time}
+        <span className="grow">
+          <span className="plan-title">
+            <Icon name="repeat" size={16} /> Weekly review
+          </span>
+          <span className="cal-sub">Look back at the week and set up the next one</span>
+        </span>
+      </a>
     );
   }
   const href = b.kind === "event" ? undefined : `#/item/${b.ref}`;
@@ -158,6 +191,7 @@ export function PlanCard({ refresh }: { refresh: number }) {
     <section className="card plan">
       <div className="kicker">
         <Icon name="clock" size={14} /> Your day
+        {p.weather && <span className="plan-kw">{weatherLine(p.weather)}</span>}
       </div>
       {shown.length ? (
         <div className="plan-list">
@@ -207,8 +241,15 @@ export function PlanScreen({ date, onBack }: { date: string; onBack: () => void 
 
 function PlanBody({ plan, isToday }: { plan: DayPlan; isToday: boolean }) {
   const p = plan;
+  const wet = p.weather?.rain != null && p.weather.rain >= 60 && p.blocks.some((b) => b.kind === "errands");
   return (
     <>
+      {p.weather && (
+        <p className="plan-weather">
+          <Icon name="cloud" size={16} /> {weatherLine(p.weather)}
+          {wet && <span className="plan-wet">Rain likely: take an umbrella on the errand run.</span>}
+        </p>
+      )}
       {(p.moments.length > 0 || p.allDay.length > 0) && (
         <section className="card tight">
           {p.moments.map((m, i) => (

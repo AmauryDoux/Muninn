@@ -1,7 +1,8 @@
 // Day plans: fixed blocks stay put, flexible things fill the free time, errands become one run per store.
 import { describe, expect, it } from "vitest";
 import type { Env } from "../worker/env";
-import { freeGaps, hhmm, planDay, type PlanInput } from "../worker/core/dayplan";
+import { estimateMinutes, freeGaps, hhmm, planDay, type PlanInput } from "../worker/core/dayplan";
+import { parseOpenMeteo } from "../worker/core/seasonal";
 import { Cipher } from "../worker/lib/crypto";
 import { reminderSettings, setSetting } from "../worker/lib/settings";
 import { buildPlan, getPlan, planDate } from "../worker/plan";
@@ -27,7 +28,7 @@ const base = (over: Partial<PlanInput> = {}): PlanInput => ({
   ...over,
 });
 const t = (id: string, place: string | null = null) => ({ id, title: `Task ${id}`, place });
-const lines = (p: ReturnType<typeof planDay>) => p.blocks.map((b) => `${hhmm(b.start)}-${hhmm(b.end)} ${b.kind} ${b.kind === "errands" ? b.stops.map((s) => s.id).join("+") : b.ref}`);
+const lines = (p: ReturnType<typeof planDay>) => p.blocks.map((b) => `${hhmm(b.start)}-${hhmm(b.end)} ${b.kind} ${b.kind === "errands" ? b.stops.map((s) => s.id).join("+") : "ref" in b ? b.ref : b.kind}`);
 
 describe("freeGaps", () => {
   it("takes busy time out and rounds starts up to the quarter hour", () => {
@@ -111,6 +112,30 @@ describe("planDay", () => {
   });
 });
 
+describe("part 2: durations, review, weather", () => {
+  it("estimates how long things take", () => {
+    expect(estimateMinutes("Call the plumber", null)).toBe(15);
+    expect(estimateMinutes("Book the dentist", null)).toBe(15);
+    expect(estimateMinutes("Clean the gutters", null)).toBe(60);
+    expect(estimateMinutes("Dentist", "appointment")).toBe(60);
+    expect(estimateMinutes("Buy sheets", null)).toBe(30);
+  });
+  it("Sundays get a weekly review in the evening, after anything due", () => {
+    const p = planDay(base({ review: true, due: [t("d1")] }));
+    expect(lines(p)).toEqual(["9:00-9:30 task d1", "17:00-17:20 review review"]);
+  });
+  it("weather passes through", () => {
+    expect(planDay(base({ weather: { tmin: 3, tmax: 12, rain: 70 } })).weather).toEqual({ tmin: 3, tmax: 12, rain: 70 });
+    expect(planDay(base()).weather).toBeNull();
+  });
+  it("the forecast keeps the chance of rain when there is one", () => {
+    expect(parseOpenMeteo({ daily: { time: ["2026-12-05", "2026-12-06"], temperature_2m_min: [1, 2], temperature_2m_max: [9, 10], precipitation_probability_max: [70.4, null] } })).toEqual([
+      { date: "2026-12-05", tmin: 1, tmax: 9, rain: 70 },
+      { date: "2026-12-06", tmin: 2, tmax: 10 },
+    ]);
+  });
+});
+
 describe("planDate", () => {
   const now = new Date("2026-12-03T18:00:00Z");
   it("today up to two weeks ahead", () => {
@@ -161,7 +186,7 @@ describe("buildPlan (D1)", () => {
       { kind: "event" as const, date: "2026-12-05", title: "Holiday market", id: "g2", at: null, end: null, all_day: true, calendar: "Family", color: null, location: null },
     ];
     const plan = await buildPlan(repo, parseCivil("2026-12-05")!, now, reminderSettings(new Map([["tz", TZ]])), events);
-    const got = plan.blocks.map((b) => `${hhmm(b.start)} ${b.kind} ${b.kind === "errands" ? b.stops.map((s) => s.id).join("+") : b.ref}`);
+    const got = plan.blocks.map((b) => `${hhmm(b.start)} ${b.kind} ${b.kind === "errands" ? b.stops.map((s) => s.id).join("+") : "ref" in b ? b.ref : b.kind}`);
     expect(got).toEqual([
       "9:00 event g1",
       "10:30 task OVER03",

@@ -32,13 +32,18 @@ export interface PlanInput {
   /** Open tasks with a place that can be done on this day (no date, or due by it). */
   errands: PlanTask[];
   suggestions: { id: string; title: string; steps: { when: string; text: string }[] }[];
+  /** The forecast for the day (°C), when the user turned on weather and the forecast covers it. */
+  weather?: { tmin: number; tmax: number; rain: number | null } | null;
+  /** Sundays: 20 minutes for the weekly review in the evening. */
+  review?: boolean;
 }
 
 export type Block =
   | { kind: "event"; start: number; end: number; title: string; ref: string; location: string | null }
   | { kind: "item"; start: number; end: number; title: string; ref: string; done: boolean }
   | { kind: "task"; start: number; end: number; title: string; ref: string; why: "overdue" | "due" | "anytime"; for: string | null }
-  | { kind: "errands"; start: number; end: number; place: string; title: string; stops: { id: string; title: string }[] };
+  | { kind: "errands"; start: number; end: number; place: string; title: string; stops: { id: string; title: string }[] }
+  | { kind: "review"; start: number; end: number; title: string };
 
 export interface DayPlan {
   date: string;
@@ -48,6 +53,7 @@ export interface DayPlan {
   allDay: { id: string; title: string }[];
   moments: PlanInput["moments"];
   suggestions: PlanInput["suggestions"];
+  weather: { tmin: number; tmax: number; rain: number | null } | null;
   /** Flexible things that did not fit, most important first. */
   later: { id: string; title: string; why: "overdue" | "due" | "anytime" | "errand" }[];
   /** Free minutes left between blocks inside the planned window. */
@@ -61,6 +67,21 @@ export const STOP_MINUTES = 15;
 export const TRAVEL_MINUTES = 15;
 export const MAX_ERRAND_MINUTES = 90;
 export const MAX_ANYTIME = 3;
+export const REVIEW_MINUTES = 20;
+export const REVIEW_FROM = 17 * 60;
+
+const QUICK = /\b(call|phone|text|email|e-mail|message|reply|pay|book|schedule|order|renew|sign|send|cancel|confirm|rsvp)\b/;
+const LONG = /\b(clean|wash|mow|rake|organi[sz]e|declutter|fix|repair|assemble|install|paint|cook|bake|meal prep|workout|gym|study|practice|laundry)\b/;
+
+/** How long a task usually takes, by kind and wording: calls and bookings are quick, chores and workouts long. */
+export function estimateMinutes(title: string, subtype: string | null): number {
+  if (subtype === "appointment" || subtype === "occasion") return 60;
+  if (subtype === "study_session") return 60;
+  const t = title.toLowerCase();
+  if (QUICK.test(t)) return 15;
+  if (LONG.test(t)) return 60;
+  return TASK_MINUTES;
+}
 /** Errand runs only when shops are usually open. */
 export const SHOPS_OPEN = 9 * 60;
 export const SHOPS_CLOSE = 20 * 60;
@@ -169,6 +190,11 @@ export function planDay(x: PlanInput): DayPlan {
     else for (const s of stops) later.push({ id: s.id, title: s.title, why: "errand" });
   }
 
+  if (x.review) {
+    const slot = take(gaps, REVIEW_MINUTES, REVIEW_FROM);
+    if (slot) blocks.push({ kind: "review", ...slot, title: "Weekly review" });
+  }
+
   // A few anytime tasks, only into time that is still free; the rest stay off the plan (not "later": they have no day).
   const anytime: Want[] = [];
   const before = wants.length;
@@ -190,6 +216,7 @@ export function planDay(x: PlanInput): DayPlan {
     allDay: x.allDay,
     moments: x.moments,
     suggestions: x.suggestions,
+    weather: x.weather ?? null,
     later,
     free,
     longestFree: longest ? { start: longest.start, end: longest.end } : null,

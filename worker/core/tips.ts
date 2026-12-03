@@ -7,6 +7,7 @@ import { balances, formatMoney } from "./money";
 import { normPlace, WEEKDAYS } from "./patterns";
 import { describeWeather, weatherMatches, type WeatherSignals } from "./seasonal";
 import { studyStats } from "./streaks";
+import { tripSteps, type Trip } from "./trips";
 import { daysUntil } from "./triggers";
 import {
   anniversarySteps,
@@ -73,6 +74,8 @@ export interface TipInput {
   holidays?: { date: string; name: string }[];
   /** Birthdays and anniversaries found on linked calendars, matched to a known person (no event text). */
   calendarOccasions?: { date: string; person_id: string; key: "birthday" | "anniversary" }[];
+  /** Trips in the next two weeks, from the user's items and travel-looking calendar events (no event text). */
+  trips?: Trip[];
 }
 
 export interface Because {
@@ -651,10 +654,38 @@ const weather: Rule = (x, { open }) => {
     });
 };
 
+
+const tripPrep: Rule = (x) => {
+  const out: Tip[] = [];
+  for (const t of x.trips ?? []) {
+    const start = parseCivil(t.date);
+    if (!start) continue;
+    const d = diffDays(x.today, start);
+    if (d < 0 || d > 7) continue;
+    const steps = tripSteps(t, x.today, !!x.weather?.cold);
+    const name = t.title ?? "Your trip";
+    out.push({
+      rule: "trip_prep",
+      key: `trip_prep:${t.date}:${t.item_id ?? "calendar"}`,
+      title: d === 0 ? `${name} is today` : d === 1 ? `${name} is tomorrow` : `${name} on ${day(start)}`,
+      body: `${steps.map(stepLine).join(". ")}.`,
+      steps,
+      because: [t.item_id ? { kind: "item" as const, ref: t.item_id, text: `you noted "${t.title}"` } : { kind: "item" as const, ref: null, text: `your calendar has a trip starting ${day(start)}` }],
+      domain: "none",
+      score: 40 + Math.round(urgency(d) * 50),
+      item_id: t.item_id,
+      expires: t.date,
+      keep: t.title ? [t.title] : [],
+    });
+  }
+  return out;
+};
+
 export const RULES: Record<string, Rule> = {
   date_prep: datePrep,
   holiday_prep: holidayPrep,
   event_prep: eventPrep,
+  trip_prep: tripPrep,
   snooze_habit: snoozeHabit,
   stale_fact: staleFacts,
   warranty_ending: warrantyEnding,

@@ -23,6 +23,8 @@ export interface DayForecast {
   date: string; // YYYY-MM-DD
   tmin: number; // °C
   tmax: number;
+  /** Highest chance of rain that day, 0..100, when the forecast has it. */
+  rain?: number | null;
 }
 
 export interface WeatherSignals {
@@ -42,7 +44,7 @@ export interface WeatherSignals {
 
 /** Defensive parse of Open-Meteo's daily response. Returns [] on anything unexpected. */
 export function parseOpenMeteo(j: unknown): DayForecast[] {
-  const d = (j as { daily?: { time?: unknown; temperature_2m_min?: unknown; temperature_2m_max?: unknown } })?.daily;
+  const d = (j as { daily?: { time?: unknown; temperature_2m_min?: unknown; temperature_2m_max?: unknown; precipitation_probability_max?: unknown } })?.daily;
   if (!d || !Array.isArray(d.time) || !Array.isArray(d.temperature_2m_min) || !Array.isArray(d.temperature_2m_max)) return [];
   const out: DayForecast[] = [];
   for (let i = 0; i < Math.min(d.time.length, 16); i++) {
@@ -51,7 +53,8 @@ export function parseOpenMeteo(j: unknown): DayForecast[] {
     const tmax = d.temperature_2m_max[i];
     if (typeof date !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(date)) continue;
     if (typeof tmin !== "number" || typeof tmax !== "number" || !Number.isFinite(tmin) || !Number.isFinite(tmax)) continue;
-    out.push({ date, tmin, tmax });
+    const p = Array.isArray(d.precipitation_probability_max) ? d.precipitation_probability_max[i] : null;
+    out.push({ date, tmin, tmax, ...(typeof p === "number" && Number.isFinite(p) ? { rain: Math.max(0, Math.min(100, Math.round(p))) } : {}) });
   }
   return out;
 }

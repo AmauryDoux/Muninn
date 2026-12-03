@@ -556,3 +556,6 @@ ol.steps {
 .plan-sugg + .plan-sugg { margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--stroke); }
 .plan-sugg .t { font-weight: 600; margin: 0 0 6px; }
 .plan-row.past { opacity: 0.5; }
+.plan-weather { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin: 0 4px 12px; font-size: 15px; color: var(--muted); }
+.plan .kicker .plan-kw { margin-left: auto; font-weight: 600; letter-spacing: 0; text-transform: none; color: var(--muted); font-size: 13px; }
+.plan-weather .plan-wet { flex-basis: 100%; padding-left: 22px; font-size: 14px; }

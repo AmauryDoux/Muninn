@@ -435,6 +435,8 @@ async function planDayTool(st: TurnState, input: Record<string, unknown>): Promi
       case "errands":
         for (const x of b.stops) st.known.add(x.id);
         return { at, kind: "errand_run", place: b.place, stops: b.stops };
+      case "review":
+        return { at, kind: "weekly_review" };
     }
   });
   if (plan.allDay.length) st.readUntrusted = true;
@@ -442,6 +444,7 @@ async function planDayTool(st: TurnState, input: Record<string, unknown>): Promi
   return ok({
     date: plan.date,
     planned_hours: `${hhmm(plan.start)}-${hhmm(plan.end)}`,
+    ...(plan.weather ? { weather_celsius: { low: Math.round(plan.weather.tmin), high: Math.round(plan.weather.tmax), rain_chance: plan.weather.rain } } : {}),
     moments: plan.moments.map((m) => m.title),
     all_day_events: plan.allDay.map((a) => ({ untrusted: untrustedText(a.title) })),
     blocks,
