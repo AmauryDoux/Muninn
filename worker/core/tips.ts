@@ -467,14 +467,18 @@ const errandGroup: Rule = (x, { open }) => {
   const out: Tip[] = [];
   for (const [place, items] of groups) {
     if (items.length < 2) continue;
-    const because: Because[] = items.slice(0, 5).map((i) => ({ kind: "item" as const, ref: i.id, text: `"${i.title}" needs a ${place}` }));
+    // "Target" as the user wrote it is a store's name: "at Target". "pharmacy" is a kind of place: "at the pharmacy".
+    const named = (p: string) => p.length > 0 && p.split(/\s+/).every((w) => w.length <= 2 || /^[A-Z0-9]/.test(w));
+    const written = items.map((i) => (i.place_hint ?? "").trim()).find(named) ?? null;
+    const where = written ?? `the ${place}`;
+    const because: Because[] = items.slice(0, 5).map((i) => ({ kind: "item" as const, ref: i.id, text: `"${i.title}" is at ${where}` }));
     if (ed?.name) because.push({ kind: "pattern", ref: "errand_day", text: `you usually run errands on ${ed.name}` });
     out.push({
       rule: "errand_group",
       key: `errand_group:${place}:${items.map((i) => i.id).sort().join(",")}`,
-      title: `${items.length} things need a ${place}`,
+      title: `${items.length} errands at ${where}`,
       body: `${list(items.slice(0, 4).map((i) => i.title))}. One trip covers them${ed?.name ? `, maybe ${ed.name} as usual` : ""}.`,
-      steps: [{ when: ed?.name ? `${ed.name}` : "Next time you go out", text: `One trip to the ${place} for all ${items.length}` }],
+      steps: [{ when: ed?.name ? `${ed.name}` : "Next time you go out", text: `One trip to ${where} for all ${items.length}` }],
       because,
       domain: "none",
       score: 30 + items.length * 8,

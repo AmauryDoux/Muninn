@@ -207,8 +207,22 @@ describe("other rules", () => {
         patterns: { errand_day: { name: "Saturday" } },
       }),
     ).errand_group;
-    expect(t.title).toBe("2 things need a home goods store");
+    expect(t.title).toBe("2 errands at the home goods store");
+    expect(t.steps[0].text).toBe("One trip to the home goods store for all 2");
     expect(t.body).toBe("Buy sheets and Buy frames. One trip covers them, maybe Saturday as usual.");
+  });
+  it("a store's own name is kept as written", () => {
+    const items = [
+      item({ id: "1", kind: "task", title: "Candles", place_hint: "target" }),
+      item({ id: "2", kind: "task", title: "Sheets", place_hint: "Target" }),
+      item({ id: "3", kind: "task", title: "Paint", place_hint: "Home Depot" }),
+      item({ id: "4", kind: "task", title: "Screws", place_hint: "home depot" }),
+    ];
+    const titles = generateTips(base({ items }))
+      .filter((x) => x.rule === "errand_group")
+      .map((x) => x.title)
+      .sort();
+    expect(titles).toEqual(["2 errands at Home Depot", "2 errands at Target"]);
   });
   it("pattern-based batching only with enough spread", () => {
     expect(byRule(base({ patterns: { errand_trips: { per_week: 4, days_per_week: 3 }, errand_day: { name: "Saturday" } } })).errand_batching.body).toBe(

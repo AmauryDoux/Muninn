@@ -74,16 +74,20 @@ export function DayCard({ day, summary, counts }: { day: DaySummary | null; summ
         </div>
       )}
       <p className="brief">{summary}</p>
-      <div className="brief-meta">
-        <span>
-          <b>{counts.today}</b> today
-        </span>
-        {counts.overdue > 0 && (
-          <span className="tone-bad">
-            <b>{counts.overdue}</b> overdue
-          </span>
-        )}
-      </div>
+      {(counts.today > 0 || counts.overdue > 0) && (
+        <div className="brief-meta">
+          {counts.today > 0 && (
+            <span>
+              <b>{counts.today}</b> due today
+            </span>
+          )}
+          {counts.overdue > 0 && (
+            <span className="tone-bad">
+              <b>{counts.overdue}</b> overdue
+            </span>
+          )}
+        </div>
+      )}
       {day && day.soon.length > 0 && (
         <div className="day-soon">
           <span className="day-soon-h">Coming up</span>
