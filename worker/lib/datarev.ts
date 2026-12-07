@@ -1,18 +1,19 @@
-// A cheap fingerprint of everything suggestions and summaries are built from. When anything the user changes
-// (an item added, done, snoozed or edited, a fact or person, a thing, a calendar sync) moves it, what was computed
-// from the old data is recomputed. One query, no decryption.
-export async function dataFingerprint(db: D1Database): Promise<string> {
+// A cheap fingerprint of everything suggestions, the day planner and the summary are built from. When it moves,
+// what was computed from the old data is recomputed. One query, no decryption.
+//
+// - `data_rev` is bumped by triggers (migration 0011) on every change to items, facts, people, things and calendar
+//   events, including edits that keep no timestamp. Bookkeeping writes (a reminder sent, a sync that found nothing new)
+//   do not bump it, so they no longer trigger replans.
+// - The settings that change what is suggested: holidays, home location, time zone, and the day's forecast.
+// - The local date, so yesterday's suggestions never outlive midnight.
+export async function dataFingerprint(db: D1Database, today = ""): Promise<string> {
   const r = await db
     .prepare(
       `SELECT
-         (SELECT COALESCE(MAX(updated_at), '') || ':' || COUNT(*) FROM items) AS items,
-         (SELECT COUNT(*) FROM items WHERE status = 'open') AS open_items,
-         (SELECT COALESCE(MAX(created_at), '') || ':' || COUNT(*) FROM facts WHERE active = 1) AS facts,
-         (SELECT COALESCE(MAX(created_at), '') || ':' || COUNT(*) FROM people) AS people,
-         (SELECT COALESCE(MAX(updated_at), '') || ':' || COUNT(*) FROM things) AS things,
-         (SELECT COALESCE(MAX(synced_at), '') FROM google_calendars WHERE enabled = 1) AS calendars,
-         (SELECT COUNT(*) FROM calendar_events) AS events`,
+         (SELECT rev FROM data_rev WHERE id = 1) AS rev,
+         (SELECT group_concat(key || '=' || value, ';') FROM (SELECT key, value FROM settings WHERE key IN ('holidays', 'home_lat', 'home_lon', 'tz') ORDER BY key)) AS prefs,
+         (SELECT substr(value, 1, 40) FROM settings WHERE key = 'weather') AS weather`,
     )
-    .first<Record<string, string | number>>();
-  return r ? Object.values(r).join("|") : "";
+    .first<Record<string, string | number | null>>();
+  return [today, ...(r ? Object.values(r) : [])].map((v) => v ?? "").join("|");
 }

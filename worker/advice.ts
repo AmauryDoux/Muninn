@@ -1,8 +1,9 @@
 // Proactive tips: build the rule input from the database, store candidates, apply the user's feedback.
-// Rules live in worker/core/tips.ts (pure, tested) and build concrete steps for each suggestion. Once a morning the
-// planner (core/planner.ts) adds personal ideas and suggestions the rules can't see; every one of them is checked
-// against the user's own data by code. The optional rewording is discarded unless it keeps every number and name.
-import { planDay, wordTips } from "./ai";
+// Rules live in worker/core/tips.ts (pure, tested) and build concrete steps for each suggestion. From the morning on,
+// and again whenever the data changes, the planner (core/planner.ts) adds personal ideas and suggestions the rules
+// can't see; every one of them is checked against the user's own data by code, and one whose sources changed since
+// (a task done, a fact edited) is dropped at once. The optional rewording is discarded unless it keeps every number and name.
+import { budgetUsed, planDay, PLANNER_BUDGET_SHARE, wordTips } from "./ai";
 import { calendarEntries } from "./calendar";
 import type { Attrs, Domain } from "./core/categories";
 import { holidayMode, notableDays } from "./core/holidays";
@@ -184,7 +185,7 @@ async function makePlan(repo: Repo, x: TipInput, tips: Tip[], now: Date, tz: str
   const date = civilToIso(x.today);
   await setSetting(repo.db, "plan_tried", date);
   await setSetting(repo.db, "plan_at", now.toISOString());
-  await setSetting(repo.db, "plan_fp", await dataFingerprint(repo.db));
+  await setSetting(repo.db, "plan_fp", await dataFingerprint(repo.db, date));
   const runsKey = `plan_runs:${date}`;
   await setSetting(repo.db, runsKey, String(Number((await getSetting(repo.db, runsKey)) ?? "0") + 1));
   try {
@@ -200,25 +201,75 @@ async function makePlan(repo: Repo, x: TipInput, tips: Tip[], now: Date, tz: str
   }
 }
 
-/** Whether today's plan still has to be made: enabled, not tried today, and past 6 in the morning. */
-/** The planner runs again when the data changed since its last run, at most this often and this many times a day. */
-export const REPLAN_AFTER_MS = 90 * 60_000;
-export const PLANS_PER_DAY = 4;
+/**
+ * How often the planner may run again after the data changed. While less than half the month's AI budget is spent,
+ * a change reaches the plan within a cron run or two; past half, it slows to the old pace so the rest of the month
+ * stays covered. Each run is about a cent (Sonnet, low effort).
+ */
+export const REPLAN_AFTER_MS = 10 * 60_000;
+export const PLANS_PER_DAY = 12;
+export const SLOW_REPLAN_AFTER_MS = 90 * 60_000;
+export const SLOW_PLANS_PER_DAY = 4;
+export const SLOW_BUDGET_SHARE = 0.5;
+/** With no change at all, a plan older than this is still redone in the daytime: "this morning" is stale by 2 PM. */
+export const PLAN_MAX_AGE_MS = 5 * 3600_000;
+/** The planner's hours, local time. */
+export const PLAN_FROM_HOUR = 6;
+export const PLAN_UNTIL_HOUR = 23;
+
+interface PlanState {
+  today: string;
+  /** False when the planner is off, out of hours, or past its share of the month's budget. */
+  allowed: boolean;
+  tried: boolean;
+  /** The data moved since the last plan. */
+  behind: boolean;
+  runs: number;
+  at: number;
+  cap: number;
+  gap: number;
+}
+
+async function planState(repo: Repo, now: Date, tz: string): Promise<PlanState> {
+  const today = civilToIso(civilOf(now, tz));
+  const p = localParts(now, tz);
+  const off = (await getSetting(repo.db, "tips_enabled")) === "0" || (await getSetting(repo.db, "planner_ai")) === "0";
+  const share = await budgetUsed(repo.env).catch(() => 0);
+  const slow = share >= SLOW_BUDGET_SHARE;
+  return {
+    today,
+    allowed: !off && p.hour >= PLAN_FROM_HOUR && p.hour < PLAN_UNTIL_HOUR && share < PLANNER_BUDGET_SHARE,
+    tried: (await getSetting(repo.db, "plan_tried")) === today,
+    behind: (await getSetting(repo.db, "plan_fp")) !== (await dataFingerprint(repo.db, today)),
+    runs: Number((await getSetting(repo.db, `plan_runs:${today}`)) ?? "1"),
+    at: Date.parse((await getSetting(repo.db, "plan_at")) ?? ""),
+    cap: slow ? SLOW_PLANS_PER_DAY : PLANS_PER_DAY,
+    gap: slow ? SLOW_REPLAN_AFTER_MS : REPLAN_AFTER_MS,
+  };
+}
 
 /**
- * Whether the planner should run now: the first run from 6 AM, then again when what it reads has changed since its
- * last run (a new birthday, a gift idea, something done), at most every 90 minutes and 4 times a day.
+ * Whether the planner should run now: the first run from 6 AM, then again whenever what it reads changed since its
+ * last run (a new birthday, a gift idea, something done or moved), and again when the plan is 5 hours old, paced by
+ * the budget (see above).
  */
 export async function planDue(repo: Repo, now: Date, tz: string): Promise<"first" | "again" | false> {
-  if ((await getSetting(repo.db, "tips_enabled")) === "0" || (await getSetting(repo.db, "planner_ai")) === "0") return false;
-  const p = localParts(now, tz);
-  if (p.hour < 6 || p.hour >= 22) return false;
-  const today = civilToIso(civilOf(now, tz));
-  if ((await getSetting(repo.db, "plan_tried")) !== today) return "first";
-  const runs = Number((await getSetting(repo.db, `plan_runs:${today}`)) ?? "1");
-  const at = Date.parse((await getSetting(repo.db, "plan_at")) ?? "");
-  if (runs >= PLANS_PER_DAY || (Number.isFinite(at) && now.getTime() - at < REPLAN_AFTER_MS)) return false;
-  return (await getSetting(repo.db, "plan_fp")) !== (await dataFingerprint(repo.db)) ? "again" : false;
+  const s = await planState(repo, now, tz);
+  if (!s.allowed) return false;
+  if (!s.tried) return "first";
+  if (s.runs >= s.cap || (Number.isFinite(s.at) && now.getTime() - s.at < s.gap)) return false;
+  if (s.behind) return "again";
+  return Number.isFinite(s.at) && now.getTime() - s.at >= PLAN_MAX_AGE_MS ? "again" : false;
+}
+
+/**
+ * Whether the plan is behind the data and a new one is on its way (the next cron runs make it): the app shows
+ * "Updating" and checks back until it lands.
+ */
+export async function planPending(repo: Repo, now: Date, tz: string): Promise<boolean> {
+  if (!repo.env.ANTHROPIC_API_KEY) return false;
+  const s = await planState(repo, now, tz);
+  return s.allowed && (!s.tried || (s.behind && s.runs < s.cap));
 }
 
 /** Recompute candidate tips and store them. Cheap (no model) unless `reword` or `plan` is set. */
@@ -279,7 +330,7 @@ export async function refreshTips(repo: Repo, now: Date, tz: string, reword: boo
     }
   }
   await setSetting(db, "tips_refreshed_at", iso);
-  await setSetting(db, "tips_fp", await dataFingerprint(db));
+  await setSetting(db, "tips_fp", await dataFingerprint(db, date));
 }
 
 export interface TipView {
@@ -315,11 +366,12 @@ async function feedback(repo: Repo, now: Date): Promise<Record<string, RuleFeedb
 export async function currentTips(repo: Repo, now: Date, tz: string, max = 3): Promise<TipView[]> {
   if ((await getSetting(repo.db, "tips_enabled")) === "0") return [];
   const last = await getSetting(repo.db, "tips_refreshed_at");
-  // Recomputed (by code, no model) when anything they are built from changed, and at least every 6 hours.
-  if (!last || now.getTime() - Date.parse(last) > 6 * 3600_000 || (await getSetting(repo.db, "tips_fp")) !== (await dataFingerprint(repo.db))) {
+  const today = civilToIso(civilOf(now, tz));
+  // Recomputed (by code, no model) when anything they are built from changed or the day turned, and at least every
+  // 6 hours (snoozes ending, the hour of the day).
+  if (!last || now.getTime() - Date.parse(last) > 6 * 3600_000 || (await getSetting(repo.db, "tips_fp")) !== (await dataFingerprint(repo.db, today))) {
     await refreshTips(repo, now, tz, false);
   }
-  const today = civilToIso(civilOf(now, tz));
   const { results } = await repo.db
     .prepare("SELECT * FROM tips WHERE status = 'active' AND (expires_on IS NULL OR expires_on >= ?) ORDER BY score DESC LIMIT 50")
     .bind(today)

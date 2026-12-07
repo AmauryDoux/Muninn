@@ -57,7 +57,8 @@ export async function runScheduled(env: Env, now = new Date()): Promise<void> {
   if (at(3)) await job("patterns", () => refreshPatterns(repo, now, rs.tz));
   if (at(5)) await job("weather", () => refreshWeather(repo));
   // The planner: from 6 AM (caught up on the next run if the 6 AM one was missed, before the brief), then again when
-  // the data changed, at most every 90 minutes and 4 times a day.
+  // the data changed (10 minutes after its last run, up to 12 times a day; slower past half the AI budget) and when
+  // the plan is 5 hours old. See planDue in advice.ts.
   // The plan's first run rewords tips too; a run because the data changed only plans again.
   const due = await planDue(repo, now, rs.tz).catch(() => false as const);
   if (due) await job("tips", () => refreshTips(repo, now, rs.tz, due === "first", due === "first" ? true : "again"));

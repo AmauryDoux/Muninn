@@ -205,7 +205,8 @@ describe("planner in the cron", () => {
     await env.DB.prepare("INSERT INTO events (id, at, type, payload_json) VALUES ('u1', ?, 'model_usage', '{\"usd\":0.75}')").bind(at.toISOString()).run();
     answer = () => ({ enrich: [], suggestions: [] });
     await runScheduled(env, at);
-    expect(await getSetting(env.DB, "plan_tried")).toBe("2026-12-05");
+    // It doesn't even try: the budget is checked before a run, so the plan is made once there is room again.
+    expect(await getSetting(env.DB, "plan_tried")).toBeNull();
     expect(calls).toHaveLength(0);
   });
 

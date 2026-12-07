@@ -89,6 +89,8 @@ interface Brief {
   today: Item[];
   overdue: Item[];
   tips: Tip[];
+  /** A new day plan is being made from the latest changes; it lands within a few minutes. */
+  updating?: boolean;
 }
 
 function greeting(): string {
@@ -152,6 +154,20 @@ function Main({ hasPasskey, onSignedOut, onPasskeyAdded }: { hasPasskey: boolean
       clearInterval(tick);
     };
   }, [loadItems, loadBrief, loadUnread]);
+
+  // After a change, the planner rewrites the day's suggestions on the server within a few minutes. While it does,
+  // check back every minute (only while the app is on screen, for at most 25 minutes) so they appear without a tap.
+  const updatingSince = useRef<number | null>(null);
+  useEffect(() => {
+    if (!brief?.updating) {
+      updatingSince.current = null;
+      return;
+    }
+    updatingSince.current ??= Date.now();
+    if (Date.now() - updatingSince.current > 25 * 60_000) return;
+    const t = setTimeout(() => document.visibilityState === "visible" && void loadBrief(), 60_000);
+    return () => clearTimeout(t);
+  }, [brief, loadBrief]);
 
   // A typed name in a form may have created a person: reload the list everywhere.
   useEffect(() => {
@@ -278,7 +294,7 @@ function Main({ hasPasskey, onSignedOut, onPasskeyAdded }: { hasPasskey: boolean
                     }}
                   />
                 )}
-                {brief && <DayCard day={brief.day} summary={brief.summary} counts={counts} />}
+                {brief && <DayCard day={brief.day} summary={brief.summary} counts={counts} updating={brief.updating ?? false} />}
                 <PlanCard refresh={planTick} />
                 {brief && <Tips tips={brief.tips} onChange={loadBrief} />}
                 <OpenList items={items} onChange={() => (loadItems(), loadBrief())} only={["overdue", "today", "anytime"]} emptyText="Nothing due. Tell me what's on your mind." />

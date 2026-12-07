@@ -3,7 +3,7 @@ import { DEFAULT_AI_BUDGET_USD, monthSpend, transcribe } from "../ai";
 import { summarize, type UsageRow } from "../core/costs";
 import { groupItems } from "../core/group";
 import type { ReminderSettings } from "../core/reminders";
-import { addDays, civilOf, civilToIso, inQuietHours, isValidTimeZone, startOfLocalDay } from "../core/time";
+import { addDays, civilOf, civilToIso, inQuietHours, isValidTimeZone, startOfLocalDay, type CivilDate } from "../core/time";
 import { HttpError, json, readJson, str } from "../lib/http";
 import { USER_SETTING_KEYS, getSettingsMap, setSetting } from "../lib/settings";
 import { ulid } from "../lib/ulid";
@@ -15,7 +15,7 @@ import { DEFAULT_NUDGE_SETTINGS, EVENT_LEADS, pushErrorText } from "../core/nudg
 import type { ItemRow, Repo } from "../repo";
 import { briefText, type BriefExtras } from "../brief";
 import { daySummary, type DaySummary, type EventSource } from "../calendar";
-import { currentTips } from "../advice";
+import { currentTips, planPending } from "../advice";
 
 // ---- push ----
 
@@ -325,6 +325,7 @@ export async function getBrief(repo: Repo, rs: ReminderSettings, events?: EventS
     events: { count: evs.length, first: timed.length ? hm(timed[0]) : null },
     done: done?.n ?? 0,
     suggestion: tips[0] ? (tips[0].wording ?? tips[0].title) : null,
+    soon: soonDates(day, today),
   };
   const text = await briefText(repo, civilToIso(today), g.today, g.overdue, rs.tz, extras);
   return json({
@@ -336,7 +337,21 @@ export async function getBrief(repo: Repo, rs: ReminderSettings, events?: EventS
     overdue: g.overdue,
     stale_fact: stale,
     quiet_now: inQuietHours(now, rs.tz, rs.quietStart, rs.quietEnd),
+    // A new day plan is on its way (the data changed since the last one): the app checks back until it lands.
+    updating: await planPending(repo, now, rs.tz).catch(() => false),
   });
+}
+
+const weekday = (iso: string) => new Intl.DateTimeFormat("en-US", { timeZone: "UTC", weekday: "long" }).format(new Date(`${iso}T12:00:00Z`));
+
+/** People's dates in the next 3 days, named with their day ("Lauren's birthday on Saturday"), at most 3. */
+export function soonDates(day: DaySummary | null, today: CivilDate): string[] {
+  const until = civilToIso(addDays(today, 3));
+  const tomorrow = civilToIso(addDays(today, 1));
+  return (day?.soon ?? [])
+    .filter((e) => e.kind === "date" && e.date <= until)
+    .slice(0, 3)
+    .map((e) => `${e.title} ${e.date === tomorrow ? "tomorrow" : `on ${weekday(e.date)}`}`);
 }
 
 // ---- AI usage and cost ----

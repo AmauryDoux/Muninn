@@ -1,5 +1,21 @@
 # Progress and decisions
 
+## 2026-12-07: suggestions and the summary keep up with every change
+
+- **Asked by the user:** after a change or a new entry, the suggestions and the summary still didn't update when they should. Muninn has to be extremely smart: a life assistant for everything.
+- **What was still stale after #32 and #33:**
+  - **The calendar sync spent the planner's reruns.** The fingerprint included each calendar's `synced_at`, which moves on every sync even when nothing changed. Every 90 minutes the planner reran on that noise, so its 4 runs a day were usually gone by midday and a real change in the afternoon never reached the suggestions.
+  - **Some edits didn't count as changes.** Editing a fact's value (what she likes) or a person's name or relation keeps no timestamp, so the fingerprint didn't move.
+  - **Yesterday's suggestions outlived midnight** by up to 6 hours: the date wasn't part of the fingerprint.
+  - **A planner suggestion stayed after you did the thing.** Its card lasted until the next plan even when the task it was built on was done.
+  - **The summary only looked at today,** so a birthday added for Saturday changed nothing in it.
+- **A change counter kept by the database** (migration 0011): `data_rev` is bumped by triggers on every insert, delete and meaningful update of items, facts, people, things and calendar events. Bookkeeping columns (a reminder marked sent, a calendar heads-up, Google's event id) don't count. Every write path is covered, including ones added later. The fingerprint (`worker/lib/datarev.ts`) is now that counter, the local date, the settings that change suggestions (holidays, home location, time zone) and the day's forecast. Tested on local D1 with wrangler.
+- **Stale planner cards go at once:** a planner suggestion or idea is shown only while every task it cites is still open and every fact it cites still active (`citesStand` in `core/planner.ts`). The code suggestions already followed the data.
+- **The planner keeps up, paced by the budget:** again 10 minutes after its last run when the data changed, up to 12 times a day, 6 AM to 11 PM, and again when the plan is 5 hours old (so "this morning" isn't still the advice at 3 PM). Past half the month's AI budget it slows to every 90 minutes and 4 a day; past 70% it stops, as before, and now it checks before trying. Each run is about a cent.
+- **The app shows it's catching up:** the brief returns `updating` while the plan is behind the data; Today shows "Updating your suggestions with your latest changes…" and checks again every minute while on screen (at most 25 minutes) until the new plan lands.
+- **The summary looks ahead:** people's dates in the next 3 days ("Lauren's birthday tomorrow", "Mom's birthday on Thursday") are part of its input, so adding one rewrites it. Its daily cap went from 40 to 80 rewrites (Haiku, a fraction of a cent each) since it now changes more often.
+- **Cost:** typical days add a few planner runs, about $1 to $2 a month; the most it can add is 12 runs a day (about $3.60 a month) and only while under half the budget.
+
 ## 2026-12-03: updates reach the phone, and a polish pass
 
 - **Asked by the user:** the summary still didn't update after the last release, suggestions showed unfinished sentences, and the app needed a polish.
