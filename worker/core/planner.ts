@@ -184,9 +184,18 @@ const slug = (s: string) =>
     .replace(/^-|-$/g, "")
     .slice(0, 40);
 
+/**
+ * Whether everything a suggestion was built on still stands: each cited fact still active, each cited item still
+ * open. A task done, dropped or deleted, or a fact changed or removed since the plan was made, makes it stale: it goes
+ * away at once instead of waiting for the next plan.
+ */
+export function citesStand(cites: string[], facts: Map<string, TipFact>, items: Map<string, TipItem>): boolean {
+  return cites.every((id) => facts.has(id) || items.get(id)?.status === "open");
+}
+
 /** The planner's own suggestions as tips, so they get the same Why?, Got it, Later and Not useful as the rest. */
 export function planTips(plan: StoredPlan, facts: Map<string, TipFact>, items: Map<string, TipItem>, people: Map<string, TipPerson>): Tip[] {
-  return plan.suggestions.map((s) => {
+  return plan.suggestions.filter((s) => citesStand(s.cites, facts, items)).map((s) => {
     const because = citeBecause(s.cites, facts, items, people);
     const item = s.cites.find((c) => items.has(c)) ?? null;
     return {
@@ -209,7 +218,7 @@ export function planTips(plan: StoredPlan, facts: Map<string, TipFact>, items: M
 /** Adds the planner's ideas to the app's own suggestions, as extra steps with their reasons. */
 export function applyEnrich(tips: Tip[], plan: StoredPlan | null, facts: Map<string, TipFact>, items: Map<string, TipItem>, people: Map<string, TipPerson>): Tip[] {
   if (!plan?.enrich.length) return tips;
-  const by = new Map(plan.enrich.map((e) => [e.tip_key, e]));
+  const by = new Map(plan.enrich.filter((e) => citesStand(e.cites, facts, items)).map((e) => [e.tip_key, e]));
   return tips.map((t) => {
     const e = by.get(t.key);
     if (!e) return t;

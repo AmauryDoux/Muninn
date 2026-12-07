@@ -62,7 +62,7 @@ export function EntryRow({ e }: { e: CalEntry }) {
 }
 
 /** The top of Today: the date and holiday (computed, always right), what's on today, the AI line, and what's soon. */
-export function DayCard({ day, summary, counts }: { day: DaySummary | null; summary: string; counts: { today: number; overdue: number } }) {
+export function DayCard({ day, summary, counts, updating = false }: { day: DaySummary | null; summary: string; counts: { today: number; overdue: number }; updating?: boolean }) {
   return (
     <section className="card">
       {day && <p className="day-headline">{day.headline}</p>}
@@ -74,6 +74,7 @@ export function DayCard({ day, summary, counts }: { day: DaySummary | null; summ
         </div>
       )}
       <p className="brief">{summary}</p>
+      {updating && <p className="small muted brief-updating">Updating your suggestions with your latest changes…</p>}
       {(counts.today > 0 || counts.overdue > 0) && (
         <div className="brief-meta">
           {counts.today > 0 && (

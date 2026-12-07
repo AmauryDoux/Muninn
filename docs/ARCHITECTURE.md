@@ -20,7 +20,7 @@ Worker ──▶ D1 (encrypted columns) · Workers AI (embeddings, Whisper) · A
 | `worker/advice.ts` | Tip refresh/selection, pattern and weather refresh |
 | `worker/ai.ts`, `worker/brief.ts`, `worker/chat.ts` | Every model call; `chat.ts` is the conversation (tools, summary, confirm and undo), its pure rules in `worker/core/chat.ts` |
 | `worker/routes/` | Capture/recall/advice, items, profile (people, facts, patterns), push, settings, usage, export |
-| `worker/scheduled.ts` | Trigger firing, reminders, morning brief, patterns (03:00), weather (05:00), tips and the daily planner (from 06:00, once a day), ideas digest (Sun 18:00), housekeeping, weekly backup; each job isolated |
+| `worker/scheduled.ts` | Trigger firing, reminders, morning brief, patterns (03:00), weather (05:00), tips and the day planner (from 06:00, then again after changes, see `planDue`), ideas digest (Sun 18:00), housekeeping, weekly backup; each job isolated |
 | `app/src/` | React 19 PWA |
 | `migrations/` | D1 schema |
 
