@@ -272,6 +272,20 @@ export async function planPending(repo: Repo, now: Date, tz: string): Promise<bo
   return s.allowed && (!s.tried || (s.behind && s.runs < s.cap));
 }
 
+/**
+ * Whether a tip's AI wording no longer fits it: the tip's text changed since the wording was written, or the wording
+ * doesn't carry exactly today's numbers and names (it says 22 days, the tip now says 18). Unreadable counts as stale.
+ */
+async function wordingStale(repo: Repo, id: string, contentEnc: string, wordingEnc: string, t: Tip): Promise<boolean> {
+  try {
+    const old = JSON.parse(await repo.cipher.decrypt(contentEnc, `tips:${id}:content`)) as { title?: string; body?: string };
+    if (old.title !== t.title || old.body !== t.body) return true;
+    return !rewordIsFaithful(`${t.title}. ${t.body}`, t.keep, await repo.cipher.decrypt(wordingEnc, `tips:${id}:wording`));
+  } catch {
+    return true;
+  }
+}
+
 /** Recompute candidate tips and store them. Cheap (no model) unless `reword` or `plan` is set. */
 export async function refreshTips(repo: Repo, now: Date, tz: string, reword: boolean, plan: boolean | "again" = false): Promise<void> {
   const db = repo.db;
@@ -286,7 +300,9 @@ export async function refreshTips(repo: Repo, now: Date, tz: string, reword: boo
     const people = new Map(input.people.map((p) => [p.id, p]));
     candidates = [...applyEnrich(candidates, stored, facts, items, people), ...planTips(stored, facts, items, people)];
   }
-  const { results: existing } = await db.prepare("SELECT id, key, status, snoozed_until FROM tips").all<{ id: string; key: string; status: string; snoozed_until: string | null }>();
+  const { results: existing } = await db
+    .prepare("SELECT id, key, status, snoozed_until, content_enc, wording_enc FROM tips")
+    .all<{ id: string; key: string; status: string; snoozed_until: string | null; content_enc: string; wording_enc: string | null }>();
   const byKey = new Map(existing.map((e) => [e.key, e]));
   const iso = now.toISOString();
   const seen = new Set<string>();
@@ -300,9 +316,15 @@ export async function refreshTips(repo: Repo, now: Date, tz: string, reword: boo
     const id = e?.id ?? ulid();
     const content = await repo.cipher.encrypt(JSON.stringify({ title: t.title, body: t.body, steps: t.steps, because: t.because, keep: t.keep }), `tips:${id}:content`);
     if (e) {
+      // The AI wording was written for the text as it was. When the facts moved since ("Christmas in 18 days", not
+      // 22), it is dropped and written again; until then the card shows the code's own, current text.
+      const stale = e.wording_enc ? await wordingStale(repo, e.id, e.content_enc, e.wording_enc, t) : false;
       stmts.push(
-        db.prepare("UPDATE tips SET status = 'active', score = ?, domain = ?, item_id = ?, content_enc = ?, expires_on = ?, snoozed_until = NULL, updated_at = ? WHERE id = ?").bind(t.score, t.domain, t.item_id, content, t.expires, iso, id),
+        db
+          .prepare(`UPDATE tips SET status = 'active', score = ?, domain = ?, item_id = ?, content_enc = ?, expires_on = ?, snoozed_until = NULL, updated_at = ?${stale ? ", wording_enc = NULL" : ""} WHERE id = ?`)
+          .bind(t.score, t.domain, t.item_id, content, t.expires, iso, id),
       );
+      if (stale) fresh.push({ id, draft: `${t.title}. ${t.body}`, keep: t.keep });
     } else {
       stmts.push(
         db

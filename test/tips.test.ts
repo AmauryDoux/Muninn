@@ -276,6 +276,8 @@ describe("rewordIsFaithful", () => {
     expect(rewordIsFaithful(draft, ["Emma", "Blue Lego set"], "In 12 days Emma turns 8. You saved the Blue Lego set.")).toBe(true);
     expect(rewordIsFaithful(draft, ["Emma", "Blue Lego set"], "In 2 weeks Emma turns 8. You saved the Blue Lego set.")).toBe(false);
     expect(rewordIsFaithful(draft, ["Emma", "Blue Lego set"], "In 12 days she turns 8, get the blue Lego set.")).toBe(false);
+    // A number the draft doesn't have is wrong too (an old count of days, a guessed price).
+    expect(rewordIsFaithful(draft, ["Emma", "Blue Lego set"], "In 12 days Emma turns 8 (16 days ago it was 28). You saved the Blue Lego set.")).toBe(false);
     expect(rewordIsFaithful(draft, [], "12 8 see https://x.example")).toBe(false);
   });
 });
