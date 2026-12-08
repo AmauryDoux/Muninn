@@ -1,7 +1,7 @@
 // Everything follows the data: suggestions, the planner and the summary are recomputed when anything changes.
 import { beforeEach, describe, expect, it } from "vitest";
 import type { Env } from "../worker/env";
-import { currentTips, PLAN_MAX_AGE_MS, planDue, planPending, PLANS_PER_DAY, REPLAN_AFTER_MS, SLOW_PLANS_PER_DAY, SLOW_REPLAN_AFTER_MS } from "../worker/advice";
+import { currentTips, refreshTips, PLAN_MAX_AGE_MS, planDue, planPending, PLANS_PER_DAY, REPLAN_AFTER_MS, SLOW_PLANS_PER_DAY, SLOW_REPLAN_AFTER_MS } from "../worker/advice";
 import { citesStand, planTips, type StoredPlan } from "../worker/core/planner";
 import type { TipFact, TipItem, TipPerson } from "../worker/core/tips";
 import { soonDates } from "../worker/routes/misc";
@@ -83,6 +83,31 @@ describe("suggestions follow the data", () => {
     await env.DB.prepare("UPDATE facts SET value_type = 'date' WHERE id = ?").bind(fid).run();
     const tips = await currentTips(repo, new Date(now.getTime() + 60_000), TZ, 5);
     expect(tips.some((t) => t.rule === "date_prep" && t.title.includes("Lauren"))).toBe(true);
+  });
+});
+
+describe("AI wording never keeps an old number", () => {
+  it("a card whose wording says 22 days while it now says 18 drops the wording; a faithful one stays", async () => {
+    const now = new Date(Date.UTC(2026, 11, 5, 18)); // noon on Dec 5 in Chicago
+    const p = await repo.createPerson("Lauren", "wife", ["wife"]);
+    const fid = await repo.addFact({ subjectType: "person", subjectId: p.id, key: "birthday", value: "--12-15", source: "told" });
+    await env.DB.prepare("UPDATE facts SET value_type = 'date' WHERE id = ?").bind(fid).run();
+    const tip = (await currentTips(repo, now, TZ, 10)).find((t) => t.rule === "date_prep" && /\d/.test(`${t.title}. ${t.body}`));
+    expect(tip).toBeDefined();
+    const draft = `${tip!.title}. ${tip!.body}`;
+    const n = draft.match(/\d+/)![0];
+    const plant = async (text: string) =>
+      env.DB.prepare("UPDATE tips SET wording_enc = ? WHERE id = ?").bind(await repo.cipher.encrypt(text, `tips:${tip!.id}:wording`), tip!.id).run();
+    const wording = async () => (await env.DB.prepare("SELECT wording_enc FROM tips WHERE id = ?").bind(tip!.id).first<{ wording_enc: string | null }>())?.wording_enc ?? null;
+
+    await plant(draft); // faithful: same numbers and names
+    await refreshTips(repo, now, TZ, false);
+    expect(await wording()).not.toBeNull();
+
+    await plant(draft.replace(n, String(Number(n) + 4))); // written days ago, the count has moved on
+    await refreshTips(repo, now, TZ, false);
+    expect(await wording()).toBeNull();
+    expect((await currentTips(repo, now, TZ, 10)).find((t) => t.id === tip!.id)?.wording).toBeNull();
   });
 });
 

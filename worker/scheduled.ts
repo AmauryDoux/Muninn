@@ -59,9 +59,9 @@ export async function runScheduled(env: Env, now = new Date()): Promise<void> {
   // The planner: from 6 AM (caught up on the next run if the 6 AM one was missed, before the brief), then again when
   // the data changed (10 minutes after its last run, up to 12 times a day; slower past half the AI budget) and when
   // the plan is 5 hours old. See planDue in advice.ts.
-  // The plan's first run rewords tips too; a run because the data changed only plans again.
+  // Each planner run also rewords new tips and tips whose facts changed (one small call, only when there are any).
   const due = await planDue(repo, now, rs.tz).catch(() => false as const);
-  if (due) await job("tips", () => refreshTips(repo, now, rs.tz, due === "first", due === "first" ? true : "again"));
+  if (due) await job("tips", () => refreshTips(repo, now, rs.tz, true, due === "first" ? true : "again"));
   if (p.weekday === 0 && at(18)) await job("review", () => weeklyReviewPush(repo, rs, now));
   // Muninn talks first: a morning message, an evening check-in, a question after appointments.
   if (await talkEnabled(repo).catch(() => false)) {

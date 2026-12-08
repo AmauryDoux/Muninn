@@ -1,5 +1,13 @@
 # Progress and decisions
 
+## 2026-12-07: suggestion wording never keeps an old count
+
+- **Asked by the user:** the day plan still said Christmas is 22 days away on Dec 7 (it is 18). Updates like this must happen on their own and be exact.
+- **Cause:** a tip's natural wording (one small AI call) was written once, when the tip was new, and kept for the tip's whole life. The tip's own text is rebuilt from the data every refresh ("in 18 days"), but the plan, Today's cards, the chat and the morning message show the wording first, so Dec 3's "22 days away" stayed.
+- **Fix:** on every refresh, a tip's wording is dropped when the tip's text changed since, or when the wording doesn't carry exactly the tip's current numbers and names (`wordingStale` in `worker/advice.ts`). Until it is written again the card shows the code's own text, which is always current. The faithfulness check now works both ways: a wording with a number the tip doesn't have is rejected too.
+- **Rewording follows:** every planner run (not only the first of the day) rewords new tips and tips whose wording was dropped, in the same small call, only when there are any.
+- **Cost:** a countdown changes once a day, so at most one extra small call a day for it.
+
 ## 2026-12-07: suggestions and the summary keep up with every change
 
 - **Asked by the user:** after a change or a new entry, the suggestions and the summary still didn't update when they should. Muninn has to be extremely smart: a life assistant for everything.

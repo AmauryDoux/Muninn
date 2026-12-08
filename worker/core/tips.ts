@@ -757,8 +757,11 @@ export function selectTips(tips: Tip[], opts: { hidden: Set<string>; feedback: R
  */
 export function rewordIsFaithful(draft: string, keep: string[], text: string): boolean {
   if (!text || text.length > 320 || /https?:|www\./i.test(text)) return false;
-  const nums = draft.match(/\d+(?:[.,]\d+)?/g) ?? [];
+  const number = /\d+(?:[.,]\d+)?/g;
+  const nums: string[] = draft.match(number) ?? [];
   for (const n of nums) if (!text.includes(n)) return false;
+  // Both ways: a number the draft doesn't have (a count of days from an older draft, a guessed price) is wrong.
+  for (const n of text.match(number) ?? []) if (!nums.includes(n)) return false;
   const lower = text.toLowerCase();
   for (const k of keep) if (k && !lower.includes(k.toLowerCase())) return false;
   return true;
