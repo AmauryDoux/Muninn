@@ -35,7 +35,7 @@ import {
   type ItemAction,
   type StoredMessage,
 } from "./core/chat";
-import { addDays, civilOf, civilToIso, localParts, parseCivil, startOfLocalDay } from "./core/time";
+import { addDays, civilOf, civilToIso, localParts, parseCivil, resolveTimeRef, startOfLocalDay } from "./core/time";
 import { addFactSmart } from "./engine";
 import { getSetting, setSetting } from "./lib/settings";
 import type { ReminderSettings } from "./core/reminders";
@@ -44,7 +44,7 @@ import { logModelError, logUsage } from "./lib/usage";
 import { ulid } from "./lib/ulid";
 import type { ItemRow, ItemView, Repo } from "./repo";
 import { advise, captureNote, revertUpdate, toAnswerItems, type Because } from "./routes/capture";
-import { actOnItem } from "./routes/items";
+import { actOnItem, getItem, moveItem, unmoveItem } from "./routes/items";
 import { searchVectors } from "./vectors";
 import { CalendarWriteError, createEvent, deleteCreatedEvent, eventTarget, moveEvent, restoreEvent, writableAccount } from "./google";
 import { eventTitle } from "./core/gcal";
@@ -59,7 +59,7 @@ const CARD_LIKE = /\b(?:\d[ -]?){13,19}\b/;
 
 export interface ActionView {
   id: string;
-  tool: "save_note" | "update_item" | "remember" | "add_to_calendar" | "move_event";
+  tool: "save_note" | "update_item" | "move_item" | "remember" | "add_to_calendar" | "move_event";
   status: "pending" | "done" | "undone" | "dismissed" | "failed";
   /** One line for the card: what was or would be done. Built by code, never by the model. */
   label: string;
@@ -341,6 +341,7 @@ async function runTool(st: TurnState, name: string, input: Record<string, unknow
       return planDayTool(st, input);
     case "save_note":
     case "update_item":
+    case "move_item":
     case "remember":
     case "add_to_calendar":
     case "move_event":
@@ -487,6 +488,8 @@ const describe = (tool: string, args: Record<string, unknown>, people: Person[])
       return `Save: ${asString(args.text, 200)}`;
     case "update_item":
       return args.action === "done" ? "Mark done" : `Snooze (${String(args.action).replace("snooze_", "").replace("_", " ")})`;
+    case "move_item":
+      return `Move ${asString(args.label, 120) || "it"} to ${dayWhen(String(args.date), args.time ? String(args.time) : null)}`;
     case "remember": {
       const about = asString(args.about, 80);
       const key = String(args.key);
@@ -532,6 +535,20 @@ async function validateWrite(st: TurnState, tool: string, input: Record<string, 
       const row = await st.repo.getItemRow(id);
       if (!row || row.status !== "open") return "That item is not open.";
       return { item_id: id, action };
+    }
+    case "move_item": {
+      const id = asString(input.item_id, 40);
+      const date = asString(input.date, 10);
+      const time = asString(input.time, 5);
+      if (!st.known.has(id)) return "Unknown item id: use only ids from <context> or a tool result.";
+      if (!DATE_RE.test(date) || !parseCivil(date) || (time && !TIME_RE.test(time))) return "date must be YYYY-MM-DD and time HH:MM or \"\".";
+      const today = civilToIso(civilOf(new Date(), st.rs.tz));
+      if (date < today) return `${date} is in the past (today is ${today}). Ask the user which day they mean.`;
+      if (date > civilToIso(addDays(civilOf(new Date(), st.rs.tz), 3 * 366))) return "That date is too far ahead. Check the year.";
+      const row = await st.repo.getItemRow(id);
+      if (!row || row.status !== "open") return "That item is not open.";
+      const label = await st.repo.cipher.decrypt(row.title_enc, `items:${row.id}:title`);
+      return { item_id: id, date, time: time || null, label };
     }
     case "remember": {
       const about = asString(input.about, 80);
@@ -639,7 +656,7 @@ async function execute(repo: Repo, rs: ReminderSettings, people: Person[], id: s
       return {
         ...base,
         status: "done",
-        label: r.updated ? `${r.updated.done ? "Marked done" : "Added to"}: ${item.title}` : `Saved: ${item.title}`,
+        label: r.updated ? (r.updated.moved ? `Moved: ${item.title} to ${r.updated.moved}` : `${r.updated.done ? "Marked done" : "Added to"}: ${item.title}`) : `Saved: ${item.title}`,
         item,
         also,
         question: r.question ?? null,
@@ -656,6 +673,17 @@ async function execute(repo: Repo, rs: ReminderSettings, people: Person[], id: s
       const item = ((await res.json()) as { item: ItemView }).item;
       await finish("done", { item_id: itemId, action });
       return { ...base, status: "done", label: `${action === "done" ? "Done" : "Snoozed"}: ${item.title}`, item };
+    }
+    if (tool === "move_item") {
+      const row = await repo.getItemRow(String(args.item_id));
+      if (!row || row.status !== "open") throw new HttpError(409, "not_open", "That item is not open any more.");
+      const win = resolveTimeRef({ type: "date", date: String(args.date), time: args.time ? String(args.time) : null }, new Date(), rs.tz);
+      if (!win) throw new HttpError(400, "bad_date", "That day couldn't be read.");
+      const now = new Date();
+      const prev = await moveItem(repo, row, win, rs.tz, now);
+      const item = ((await (await getItem(repo, row.id)).json()) as { item: ItemView }).item;
+      await finish("done", { item_id: row.id, prev, at: now.toISOString() });
+      return { ...base, status: "done", label: `Moved: ${item.title} to ${dayWhen(String(args.date), args.time ? String(args.time) : null)}`, item };
     }
     if (tool === "remember") {
       const about = String(args.about);
@@ -995,6 +1023,11 @@ async function undo(repo: Repo, rs: ReminderSettings, tool: string, r: Record<st
   }
   if (tool === "update_item") {
     await actOnItem(repo, internalRequest({ action: "undo" }), String(r.item_id), rs);
+    return;
+  }
+  if (tool === "move_item") {
+    if (!r.at || now - Date.parse(String(r.at)) > UNDO_WINDOW_MS) throw tooLate();
+    await unmoveItem(repo, String(r.item_id), r.prev as Record<string, string | null>, String(r.at), rs.tz);
     return;
   }
   if (tool === "remember") {

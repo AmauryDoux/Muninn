@@ -82,7 +82,7 @@ export function factKey(raw: string): string {
 export const SNOOZE_ACTIONS = { snooze_1h: "1h", snooze_evening: "evening", snooze_tomorrow: "tomorrow", snooze_next_week: "next_week" } as const;
 export type ItemAction = "done" | keyof typeof SNOOZE_ACTIONS;
 
-export const WRITE_TOOLS = new Set(["save_note", "update_item", "remember", "add_to_calendar", "move_event"]);
+export const WRITE_TOOLS = new Set(["save_note", "update_item", "move_item", "remember", "add_to_calendar", "move_event"]);
 /** Writes that change something outside Muninn: always a proposal, confirmed with a tap, whatever else is in view. */
 export const ALWAYS_CONFIRM = new Set(["add_to_calendar", "move_event"]);
 
@@ -134,6 +134,17 @@ export const CHAT_TOOLS = [
     input_schema: obj({
       item_id: s("The item's id."),
       action: { type: "string", enum: ["done", ...Object.keys(SNOOZE_ACTIONS)] },
+    }),
+  },
+  {
+    name: "move_item",
+    description:
+      "Move an existing Muninn item (task, reminder, appointment) to another day or time, when the user says it changed or asks to move it (\"the dentist moved to Friday at 3\", \"push the oil change to the 20th\"). Only for item ids you have seen in <context> or a tool result. Runs at once with an Undo. Not for Google Calendar events: use move_event.",
+    strict: true,
+    input_schema: obj({
+      item_id: s("The item's id."),
+      date: s("The new day, YYYY-MM-DD, resolved from <context>'s date and weekday. Never a past day."),
+      time: s("The new time HH:MM 24h if one was said, else \"\" (the whole day)."),
     }),
   },
   {
@@ -199,6 +210,7 @@ How a turn works:
 - When they ask to plan a day, call plan_day and walk them through it briefly in time order (the main blocks, the errand run, what did not fit), then offer one change. Never move or create anything without being asked.
 - When they tell you something to do or remember, call save_note. When they only tell you something to save, call save_note and reply in the same step, with a short confirmation.
 - When they say they finished, did or want to postpone something listed in <context> or a tool result, call update_item with its id. Never guess an id.
+- When they say a listed item now happens on another day or time (moved, rescheduled, pushed to a named day), call move_item with its id and the new date and time. A Google Calendar event goes through move_event. A date about a person (a birthday) goes through remember.
 - When they ask to put something on their calendar or move an event, call add_to_calendar or move_event. Both wait for the user's tap; say so.
 - When they state a lasting preference or fact ("I hate early meetings", "Emma is allergic to nuts"), call remember. Do not remember one-off things.
 - For advice that needs judgment, call ask_advisor and pass on its answer faithfully, shorter if you like.

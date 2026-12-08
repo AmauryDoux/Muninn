@@ -3,7 +3,7 @@ import { dropItemVector, itemVectorId } from "../vectors";
 import { rollRecurring } from "../core/recurring";
 import { snoozeUntil, type ReminderSettings } from "../core/reminders";
 import { syncItemTriggers } from "../engine";
-import { addDays, civilOf, parseCivil, resolveTimeRef, startOfLocalDay } from "../core/time";
+import { addDays, civilOf, parseCivil, resolveTimeRef, startOfLocalDay, type ResolvedWindow } from "../core/time";
 import { deleteItemFiles } from "./files";
 import { HttpError, json, readJson, str } from "../lib/http";
 import type { ItemRow, Repo } from "../repo";
@@ -211,6 +211,35 @@ export async function actOnItem(repo: Repo, req: Request, id: string, rs: Remind
 
 const UNDO_WINDOW_MS = 10 * 60_000;
 const UNDO_COLUMNS = ["status", "window_start", "window_end", "due_at", "snoozed_until", "reminded_start_at", "reminded_end_at"] as const;
+
+/**
+ * Moves an item to a new day or time (said in the chat, or in a note: "the dentist moved to Friday at 3"). Reminders
+ * fire again at the new time, a snooze ends, and category triggers ("prepare 7 days before") follow. Returns what an
+ * undo restores.
+ */
+export async function moveItem(repo: Repo, row: ItemRow, win: ResolvedWindow, tz: string, now = new Date()): Promise<Record<string, string | null>> {
+  const prev: Record<string, string | null> = Object.fromEntries(UNDO_COLUMNS.map((c) => [c, row[c] as string | null]));
+  await repo.db
+    .prepare("UPDATE items SET window_start = ?, window_end = ?, due_at = ?, snoozed_until = NULL, reminded_start_at = NULL, reminded_end_at = NULL, updated_at = ? WHERE id = ?")
+    .bind(win.start.toISOString(), win.end.toISOString(), win.dueAt ? win.dueAt.toISOString() : null, now.toISOString(), row.id)
+    .run();
+  await repo.event("move", { itemId: row.id, payload: { prev } });
+  if (row.subtype) await syncItemTriggers(repo, (await repo.getItemRow(row.id))!, tz);
+  return prev;
+}
+
+/** Undo of moveItem: back to the old day and time, unless the item was changed again since (then it's too late). */
+export async function unmoveItem(repo: Repo, id: string, prev: Record<string, string | null>, movedAt: string, tz: string): Promise<void> {
+  const row = await repo.getItemRow(id);
+  if (!row || row.updated_at !== movedAt) throw new HttpError(409, "too_late", "That changed again since, so it can't be undone from here.");
+  const cols = UNDO_COLUMNS.filter((c) => c !== "status");
+  await repo.db
+    .prepare(`UPDATE items SET ${cols.map((c) => `${c} = ?`).join(", ")}, updated_at = ? WHERE id = ?`)
+    .bind(...cols.map((c) => prev[c] ?? null), new Date().toISOString(), id)
+    .run();
+  await repo.event("move_undone", { itemId: id });
+  if (row.subtype) await syncItemTriggers(repo, (await repo.getItemRow(id))!, tz);
+}
 
 /** Hard delete, for things that should not be kept at all. Needs a fresh check. */
 export async function deleteItem(repo: Repo, id: string): Promise<Response> {

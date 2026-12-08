@@ -288,11 +288,36 @@ describe("a note about an existing item updates it", () => {
     };
     const b = await send("bought her the silver necklace for the birthday");
     expect(offered).toMatch(/Open items that may be related.*"ref":"1","title":"Gift for wife's birthday"/);
-    expect(b.updated).toEqual({ item_id: giftId, done: false });
+    expect(b.updated).toEqual({ item_id: giftId, done: false, moved: null });
     expect(b.item.id).toBe(giftId);
     expect(b.item.status).toBe("open");
     expect(await details(giftId)).toMatch(/: bought her the silver necklace/);
     expect(await count()).toBe(1);
+  });
+
+  it("a note saying it moved changes the item's day and time, and undo puts the old one back", async () => {
+    await repo.db.prepare("UPDATE items SET reminded_start_at = ? WHERE id = ?").bind(new Date().toISOString(), giftId).run();
+    const before = (await repo.getItemRow(giftId))!;
+    reply = () => capture({ kind: "note", title: "Moved", update: "1", update_moves: true, when: { ...noTime, type: "date", date: "2099-12-04", time: "15:00" } });
+    const b = await send("the gift shopping moved to Dec 4 at 3pm");
+    expect(b.updated.item_id).toBe(giftId);
+    expect(b.updated.moved).toBe("Fri, Dec 4, 3:00 PM");
+    const after = (await repo.getItemRow(giftId))!;
+    expect(after.due_at).toBe(new Date("2099-12-04T21:00:00Z").toISOString()); // 3 PM in Chicago
+    expect(after.reminded_start_at).toBeNull(); // the reminder fires again at the new time
+    expect(await details(giftId)).toMatch(/moved to Dec 4/);
+    await revert(b.capture_id, false);
+    const back = (await repo.getItemRow(giftId))!;
+    expect(back.window_start).toBe(before.window_start);
+    expect(back.due_at).toBe(before.due_at);
+  });
+
+  it("a progress note with a time in it doesn't move the item", async () => {
+    const before = (await repo.getItemRow(giftId))!;
+    reply = () => capture({ kind: "note", title: "Called", update: "1", update_moves: false, when: { ...noTime, type: "date", date: "2099-11-20" } });
+    const b = await send("called the shop on the 20th about the necklace");
+    expect(b.updated.moved).toBeNull();
+    expect((await repo.getItemRow(giftId))!.window_start).toBe(before.window_start);
   });
 
   it("closes the item when the note says it is finished", async () => {

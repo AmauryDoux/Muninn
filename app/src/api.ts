@@ -141,7 +141,7 @@ export type CaptureResult =
       ai_error?: string | null;
       capture_id?: string;
       /** Set when the note was added to an existing open item instead of making a new one. */
-      updated?: { item_id: string; done: boolean } | null;
+      updated?: { item_id: string; done: boolean; moved?: string | null } | null;
     }
   | { type: "answer"; answer: string; items: Item[]; disclaimer?: string | null; advice?: boolean; because?: Because[]; ai_error?: string | null };
 
@@ -149,14 +149,14 @@ export type CaptureResult =
 
 export interface ChatAction {
   id: string;
-  tool: "save_note" | "update_item" | "remember" | "add_to_calendar" | "move_event";
+  tool: "save_note" | "update_item" | "move_item" | "remember" | "add_to_calendar" | "move_event";
   status: "pending" | "done" | "undone" | "dismissed" | "failed";
   label: string;
   reason?: string;
   item?: Item | null;
   also?: Item[];
   question?: GapQuestion | null;
-  updated?: { item_id: string; done: boolean } | null;
+  updated?: { item_id: string; done: boolean; moved?: string | null } | null;
   capture_id?: string | null;
   error?: string;
 }

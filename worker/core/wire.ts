@@ -70,6 +70,7 @@ const WireCapture = z.object({
   // Plain string and boolean, no enum or object: keeps the compiled grammar small.
   update: z.string().describe('Ref of the open item this note is about, from the open items list, when the note reports progress on it or finishes it; else "".'),
   update_done: z.boolean().describe("True only when the note says that open item is finished."),
+  update_moves: z.boolean().describe("True only when the note says that open item now happens on another day or time (moved, rescheduled, pushed to a named day); when then holds the new time."),
   // Kept deliberately small: the full per-item shape (people, TimeRef, place) pushed the request past the
   // API's compiled-grammar size limit and every parse failed. Extra items carry a title, a name and a resolved date.
   also: z
@@ -128,7 +129,7 @@ export const PARSE_SCHEMAS = { parse_capture: WireCaptureParseSchema, parse_reca
 export function liteCapture(w: z.infer<typeof WireLiteSchema>): CaptureOut {
   return {
     kind: w.kind, title: w.title.trim(), details: null, for_person: null, requested_by: null, when: alsoWhen(w.date, w.time), place_hint: null,
-    confidence: 0.5, subtype: "none", attrs: [], thing: null, recurrence: null, facts: [], missing: [], update: null, update_done: false, also: [],
+    confidence: 0.5, subtype: "none", attrs: [], thing: null, recurrence: null, facts: [], missing: [], update: null, update_done: false, update_moves: false, also: [],
   };
 }
 
@@ -195,6 +196,7 @@ export function toParseOutput(w: WireParse): ParseOutput {
         missing: c.missing.map((m) => ({ subject: name(m.who), key: m.key, question: m.question })),
         update: str(c.update),
         update_done: !!c.update_done && !!str(c.update),
+        update_moves: !!c.update_moves && !!str(c.update) && !c.update_done,
         also: (c.also ?? [])
           .filter((a) => str(a.title))
           .slice(0, 5)
