@@ -276,6 +276,68 @@ describe("changing items", () => {
     await act(b.reply.meta.actions[0].id, "undo");
     expect((await repo.getItemRow(id))!.status).toBe("open");
   });
+
+  // A day well ahead, as YYYY-MM-DD, with its weekday for the label.
+  const ahead = (days: number) => new Date(Date.now() + days * 86400_000).toISOString().slice(0, 10);
+
+  it("moves a listed item to the day and time said, at once, with reminders reset; undo puts it back", async () => {
+    const id = await openItem("Dentist");
+    await repo.db.prepare("UPDATE items SET reminded_start_at = ?, snoozed_until = ? WHERE id = ?").bind(new Date().toISOString(), new Date().toISOString(), id).run();
+    const before = (await repo.getItemRow(id))!;
+    const day = ahead(10);
+    script = (r, s) => {
+      if (s > 0) return [reply("Moved.")];
+      expect(textOf(lastUser(r))).toContain(id);
+      return [use("move_item", { item_id: id, date: day, time: "15:00" })];
+    };
+    const b = await say("the dentist moved, it's now on that day at 3");
+    const a = b.reply.meta.actions[0];
+    expect(a.status).toBe("done");
+    expect(a.label).toMatch(/^Moved: Dentist to \w{3}, \w{3} \d+, 3:00 PM$/);
+    const row = (await repo.getItemRow(id))!;
+    expect(new Intl.DateTimeFormat("en-CA", { timeZone: TZ }).format(new Date(row.due_at!))).toBe(day);
+    expect(new Intl.DateTimeFormat("en-US", { timeZone: TZ, hour: "numeric", minute: "2-digit" }).format(new Date(row.due_at!))).toBe("3:00 PM");
+    expect(row.reminded_start_at).toBeNull();
+    expect(row.snoozed_until).toBeNull();
+    expect((await act(a.id, "undo")).action.status).toBe("undone");
+    const back = (await repo.getItemRow(id))!;
+    expect(back.due_at).toBe(before.due_at);
+    expect(back.window_start).toBe(before.window_start);
+  });
+
+  it("a whole day when no time is said", async () => {
+    const id = await openItem("Oil change");
+    const day = ahead(12);
+    script = (_r, s) => (s === 0 ? [use("move_item", { item_id: id, date: day, time: "" })] : [reply("Done.")]);
+    await say("push the oil change to that day");
+    const row = (await repo.getItemRow(id))!;
+    expect(row.due_at).toBeNull();
+    expect(new Intl.DateTimeFormat("en-CA", { timeZone: TZ }).format(new Date(row.window_start!))).toBe(day);
+  });
+
+  it("refuses a past day, a bad date and an id it was never shown", async () => {
+    const id = await openItem("Haircut");
+    const before = (await repo.getItemRow(id))!;
+    for (const input of [
+      { item_id: id, date: "2020-01-01", time: "" },
+      { item_id: id, date: "next friday", time: "" },
+      { item_id: "01J99999999999999999999999", date: ahead(5), time: "" },
+    ]) {
+      chatCalls.length = 0;
+      script = (_r, s) => (s === 0 ? [use("move_item", input)] : [reply("Which day?")]);
+      await say("move the haircut");
+      expect(toolResults(chatCalls[1])[0]).toMatchObject({ is_error: true });
+    }
+    expect((await repo.getItemRow(id))!.due_at).toBe(before.due_at);
+  });
+
+  it("undo is refused once the item changed again", async () => {
+    const id = await openItem("Vet");
+    script = (_r, s) => (s === 0 ? [use("move_item", { item_id: id, date: ahead(7), time: "" })] : [reply("Moved.")]);
+    const b = await say("the vet is next week now");
+    await repo.db.prepare("UPDATE items SET updated_at = ? WHERE id = ?").bind(new Date(Date.now() + 1000).toISOString(), id).run();
+    expect((await act(b.reply.meta.actions[0].id, "undo")).error).toBeTruthy();
+  });
 });
 
 describe("remembering", () => {

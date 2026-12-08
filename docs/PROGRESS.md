@@ -1,5 +1,14 @@
 # Progress and decisions
 
+## 2026-12-08: move anything to any day by saying it
+
+- **Asked by the user:** when he says in a conversation that a date changed, it should update; he picked "yes, any date, at once with Undo" over asking for a tap each time.
+- **Before:** the chat could only mark an item done or snooze it by a fixed amount (an hour, this evening, tomorrow, next week). "The dentist moved to Friday at 3" was added to the item's notes and its date stayed, so reminders, the plan and suggestions kept the old day. People's dates (remember) and Google Calendar events (move_event) already worked.
+- **Chat:** a new `move_item` tool takes the item id, the new day (YYYY-MM-DD, resolved from <context>'s date and weekday, like add_to_calendar) and an optional time. Code checks the id was shown to the model, the item is open, the day is real, not past and within 3 years. It runs at once (it becomes a tap to confirm, like every write, when untrusted calendar text is in view). The card reads "Moved: Dentist to Fri, Dec 18, 3:00 PM" so a wrong day is easy to spot, with Undo for 30 minutes unless the item changed again.
+- **Notes:** the parser gets `update_moves` next to `update_done`: when a note says an open item now happens at another time, its `when` becomes the item's new time and the note is still kept on the item. A progress note that merely mentions a date doesn't move anything. Undo of the note puts the old time back.
+- **One path for both** (`moveItem` in `routes/items.ts`): new window and time, snooze cleared, reminders reset so they fire at the new time, category triggers resynced, a `move` event logged. The data change counter (migration 0011) makes the summary, suggestions and plan follow at once.
+- **Cost:** none; no extra model call. The parse schema grew by one boolean (checked by check:ai before deploy).
+
 ## 2026-12-07: suggestion wording never keeps an old count
 
 - **Asked by the user:** the day plan still said Christmas is 22 days away on Dec 7 (it is 18). Updates like this must happen on their own and be exact.

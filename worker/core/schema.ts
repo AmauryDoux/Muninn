@@ -72,6 +72,8 @@ export const CaptureSchema = z.object({
   /** Ref of an open item (from the list given to the model) this note reports progress on. Internal only. */
   update: z.string().nullable().default(null),
   update_done: z.boolean().default(false),
+  /** The note says that item now happens at another time; `when` is the new time. */
+  update_moves: z.boolean().default(false),
   /** More to-dos from the same note ("buy milk and call mom"). Internal only; the wire schema carries them. */
   also: z
     .array(

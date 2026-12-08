@@ -419,7 +419,7 @@ function ActionCard({ a, onAction, onChanged, onNavigate }: { a: ChatAction; onA
     }
   }
   const off = a.status === "undone" || a.status === "dismissed";
-  const icon = a.status === "pending" ? "info" : a.status === "failed" ? "x" : a.tool === "remember" ? "known" : a.tool === "add_to_calendar" || a.tool === "move_event" ? "calendar" : "check";
+  const icon = a.status === "pending" ? "info" : a.status === "failed" ? "x" : a.tool === "remember" ? "known" : a.tool === "add_to_calendar" || a.tool === "move_event" || a.tool === "move_item" || a.updated?.moved ? "calendar" : "check";
   return (
     <div className={`card action ${a.status}`}>
       <p className={off ? "small muted struck" : "small"}>

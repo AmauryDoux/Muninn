@@ -8,7 +8,7 @@ import { recurrenceToRule } from "../core/rrule";
 import { DISCLAIMERS, PARSER_VERSION, type CaptureOut, type ParseOutput, type RecallOut } from "../core/schema";
 import { fallbackRecall, looksLikeQuestion } from "../core/question";
 import { matchThing, thingTokens } from "../core/things";
-import { civilOf, civilToIso, resolveTimeRef } from "../core/time";
+import { civilOf, civilToIso, resolveTimeRef, type ResolvedWindow } from "../core/time";
 import { logModelError } from "../lib/usage";
 import { addFactSmart, applyCategory, linkThing, resolveThing, things, updateThingAttrs } from "../engine";
 import { getSetting } from "../lib/settings";
@@ -16,6 +16,7 @@ import { HttpError, json, readJson, str } from "../lib/http";
 import { ulid } from "../lib/ulid";
 import type { ItemRow, Repo } from "../repo";
 import { searchVectors, storeVector } from "../vectors";
+import { moveItem } from "./items";
 import { whenText } from "../brief";
 
 const MAX_NOTE = 2000;
@@ -192,6 +193,7 @@ export async function captureNote(repo: Repo, { text, source, clientId, captured
     missing: [],
     update: null,
     update_done: false,
+    update_moves: false,
     also: [],
   };
 
@@ -219,6 +221,19 @@ export async function captureNote(repo: Repo, { text, source, clientId, captured
   // The client shows "Updated" with "Make it a new item instead" and "Undo" (revertUpdate).
   const target = cap.update ? refs.get(cap.update) : undefined;
   const updated = target ? await applyUpdate(repo, target.row, captureId, text, cap.update_done, now, tz) : null;
+  // "The dentist moved to Friday at 3": the item takes the new time too, not just the note. Undo (revertUpdate) puts
+  // the old time back with the rest.
+  let moved: string | null = null;
+  if (updated && !updated.done && cap.update_moves) {
+    const win = resolveTimeRef(cap.when, now, tz);
+    if (win && win.end.getTime() > now.getTime()) {
+      const row = await repo.getItemRow(target!.row.id);
+      if (row) {
+        await moveItem(repo, row, win, tz, now);
+        moved = movedText(win, tz);
+      }
+    }
+  }
   const thing = cap.thing?.name ? await resolveThing(repo, await things(repo), cap.thing.name, cap.thing.kind) : null;
   const itemId = updated ? target!.row.id : await insertItem(repo, { captureId, cap, text, now, tz, people, thing });
 
@@ -310,7 +325,7 @@ export async function captureNote(repo: Repo, { text, source, clientId, captured
     question,
     ai_error: aiError,
     capture_id: captureId,
-    updated,
+    updated: updated ? { ...updated, moved } : null,
     fact_changes: factChanges,
   };
 }
@@ -351,6 +366,12 @@ export async function relatedOpenItems(repo: Repo, text: string, vec: Float32Arr
 }
 
 const UPDATE_COLUMNS = ["status", "details_enc", "window_start", "window_end", "due_at", "snoozed_until", "reminded_start_at", "reminded_end_at"] as const;
+
+/** "Fri, Dec 4, 3:00 PM", or "Fri, Dec 4" with no time: where a moved item now is, for the confirmation. */
+export function movedText(win: ResolvedWindow, tz: string): string {
+  const day = new Intl.DateTimeFormat("en-US", { timeZone: tz, weekday: "short", month: "short", day: "numeric" }).format(win.dueAt ?? win.start);
+  return win.dueAt ? `${day}, ${new Intl.DateTimeFormat("en-US", { timeZone: tz, hour: "numeric", minute: "2-digit" }).format(win.dueAt)}` : day;
+}
 
 /** Adds the note to an existing item as a dated line, and closes it when the note says it is finished. */
 async function applyUpdate(repo: Repo, row: ItemRow, captureId: string, text: string, done: boolean, now: Date, tz: string): Promise<{ item_id: string; done: boolean }> {
@@ -462,7 +483,7 @@ export async function revertUpdate(repo: Repo, req: Request, captureId: string, 
     const cap: CaptureOut = parsed?.capture ?? {
       kind: "note", title: text.slice(0, 80), details: text.length > 80 ? text : null, for_person: null, requested_by: null,
       when: { type: "none", date: null, end_date: null, unit: null, offset: null, weekday: null, time: null }, place_hint: null, confidence: 0,
-      subtype: "none", attrs: [], thing: null, recurrence: null, facts: [], missing: [], update: null, update_done: false, also: [],
+      subtype: "none", attrs: [], thing: null, recurrence: null, facts: [], missing: [], update: null, update_done: false, update_moves: false, also: [],
     };
     const thing = cap.thing?.name ? await resolveThing(repo, await things(repo), cap.thing.name, cap.thing.kind) : null;
     itemId = await insertItem(repo, { captureId, cap, text, now, tz, people: await repo.people(), thing });
