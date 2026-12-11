@@ -134,10 +134,13 @@ export interface GapQuestion {
 export type CaptureResult =
   | {
       type: "capture";
-      item: Item;
+      /** Null only for a resend whose first try is being handled elsewhere (see in_chat). */
+      item: Item | null;
       also?: Item[];
       question: GapQuestion | null;
       duplicate?: boolean;
+      /** The conversation already has this message (same client id): nothing was saved a second time. */
+      in_chat?: boolean;
       ai_error?: string | null;
       capture_id?: string;
       /** Set when the note was added to an existing open item instead of making a new one. */
@@ -175,8 +178,12 @@ export interface ChatMessage {
   meta: ChatMeta | null;
 }
 
-export function sendChat(text: string): Promise<{ user: ChatMessage; reply: ChatMessage; duplicate?: boolean }> {
-  return api("/api/chat", { body: { text, client_id: crypto.randomUUID() } });
+/**
+ * One message to the conversation. Pass the same clientId when the message is sent again, or falls back to a note
+ * (capture below): the server then knows it is the same message and never handles it twice.
+ */
+export function sendChat(text: string, clientId: string = crypto.randomUUID()): Promise<{ user: ChatMessage; reply: ChatMessage; duplicate?: boolean }> {
+  return api("/api/chat", { body: { text, client_id: clientId } });
 }
 
 // ---- offline capture queue (local storage is only a cache; the server is the source of truth) ----
@@ -218,8 +225,8 @@ export function isRetryable(e: unknown): boolean {
   return e.status === 401 || e.status === 403 || e.status === 408 || e.status === 429 || e.status >= 500;
 }
 
-export async function capture(text: string, source: "text" | "voice"): Promise<CaptureResult | { type: "queued" }> {
-  const item: Queued = { text, source, client_id: crypto.randomUUID(), captured_at: new Date().toISOString() };
+export async function capture(text: string, source: "text" | "voice", clientId: string = crypto.randomUUID()): Promise<CaptureResult | { type: "queued" }> {
+  const item: Queued = { text, source, client_id: clientId, captured_at: new Date().toISOString() };
   try {
     return await api<CaptureResult>("/api/capture", { body: item });
   } catch (e) {

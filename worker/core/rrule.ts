@@ -146,6 +146,18 @@ export function occurrenceAfter(r: Rule, dtstart: CivilDate, after: CivilDate): 
   return nextOccurrence(r, dtstart, addDays(after, 1));
 }
 
+/**
+ * A monthly or yearly rule that starts on the 29th, 30th or 31st gets that day written into it. Without it the day is
+ * taken from the item's current date, and since short months clamp ("the 31st" lands on 28 February), the item would
+ * stay on the 28th for good after its first February.
+ */
+export function pinMonthDay(rrule: string, start: CivilDate): string {
+  const r = parseRule(rrule);
+  if (!r || r.byMonthDay != null || start.day < 29) return rrule;
+  if (r.freq !== "MONTHLY" && r.freq !== "YEARLY") return rrule;
+  return formatRule({ ...r, byMonthDay: start.day });
+}
+
 /** Human wording for the app: "every day", "every 2 weeks on Mon, Thu", "every year in Oct". */
 export function describeRule(r: Rule): string {
   const unit = { DAILY: "day", WEEKLY: "week", MONTHLY: "month", YEARLY: "year" }[r.freq];

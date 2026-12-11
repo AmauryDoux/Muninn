@@ -7,6 +7,7 @@ import { addDays, civilOf, civilToIso, inQuietHours, isValidTimeZone, startOfLoc
 import { HttpError, json, readJson, str } from "../lib/http";
 import { USER_SETTING_KEYS, getSettingsMap, setSetting } from "../lib/settings";
 import { ulid } from "../lib/ulid";
+import { clockText, styleFor } from "../core/units";
 import { toB64url } from "../lib/b64";
 import { readCookie, requireFresh, type Session } from "../auth";
 import { keepsNotice, recordNotice, unreadCount } from "../inbox";
@@ -318,7 +319,8 @@ export async function getBrief(repo: Repo, rs: ReminderSettings, events?: EventS
     .first<{ n: number }>();
   const evs = (day?.today ?? []).flatMap((e) => (e.kind === "event" ? [e] : []));
   const timed = evs.filter((e) => !e.all_day && e.at).map((e) => e.at!).sort();
-  const hm = (iso: string) => new Intl.DateTimeFormat("en-GB", { timeZone: rs.tz, hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).format(new Date(iso));
+  const { h12 } = styleFor((await getSettingsMap(repo.db)).get("currency"));
+  const hm = (iso: string) => clockText(new Date(iso), rs.tz, h12);
   const extras: BriefExtras = {
     dates: (day?.today ?? []).flatMap((e) => (e.kind === "date" ? [e.title] : [])),
     holidays: (day?.today ?? []).flatMap((e) => (e.kind === "holiday" ? [e.title] : [])),

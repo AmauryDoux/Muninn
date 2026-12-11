@@ -4,13 +4,13 @@ import { classifyDomain, stricterDomain } from "../core/domain";
 import { cleanRelation, isSelfMention, matchPerson, normalizeMention, type Person, type PersonMention } from "../core/people";
 import { buildRecallQuery } from "../core/recall";
 import { firstWindow } from "../core/recurring";
-import { recurrenceToRule } from "../core/rrule";
+import { pinMonthDay, recurrenceToRule } from "../core/rrule";
 import { DISCLAIMERS, PARSER_VERSION, type CaptureOut, type ParseOutput, type RecallOut } from "../core/schema";
 import { fallbackRecall, looksLikeQuestion } from "../core/question";
 import { matchThing, thingTokens } from "../core/things";
 import { civilOf, civilToIso, resolveTimeRef, type ResolvedWindow } from "../core/time";
 import { logModelError } from "../lib/usage";
-import { addFactSmart, applyCategory, linkThing, resolveThing, things, updateThingAttrs } from "../engine";
+import { addFactSmart, applyCategory, linkThing, resolveThing, syncItemTriggers, things, updateThingAttrs } from "../engine";
 import { getSetting } from "../lib/settings";
 import { HttpError, json, readJson, str } from "../lib/http";
 import { ulid } from "../lib/ulid";
@@ -115,11 +115,8 @@ export interface NoteInput {
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 export async function captureNote(repo: Repo, { text, source, clientId, capturedAt }: NoteInput, tz: string, opts: CaptureOptions = {}): Promise<Record<string, any>> {
   if (clientId) {
-    const dup = await repo.db
-      .prepare("SELECT i.* FROM captures c JOIN items i ON i.capture_id = c.id WHERE c.client_id = ?")
-      .bind(clientId)
-      .first<ItemRow>();
-    if (dup) return { type: "capture", item: (await repo.itemViews([dup]))[0], question: null, duplicate: true };
+    const dup = await duplicateOf(repo, clientId);
+    if (dup) return dup;
   }
 
   const now = captureTime(capturedAt, new Date());
@@ -200,22 +197,29 @@ export async function captureNote(repo: Repo, { text, source, clientId, captured
   const captureId = ulid();
   const iso = now.toISOString();
   const confidence = Math.max(0, Math.min(1, Number(cap.confidence) || 0));
-  await repo.db
-    .prepare(
-      "INSERT INTO captures (id, created_at, source, raw_text_enc, transcript_enc, client_id, parse_enc, parser_version, model) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-    )
-    .bind(
-      captureId,
-      iso,
-      source,
-      await repo.cipher.encrypt(text, `captures:${captureId}:raw_text`),
-      null,
-      clientId,
-      out ? await repo.cipher.encrypt(JSON.stringify(out), `captures:${captureId}:parse`) : null,
-      PARSER_VERSION,
-      model,
-    )
-    .run();
+  try {
+    await repo.db
+      .prepare(
+        "INSERT INTO captures (id, created_at, source, raw_text_enc, transcript_enc, client_id, parse_enc, parser_version, model) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+      )
+      .bind(
+        captureId,
+        iso,
+        source,
+        await repo.cipher.encrypt(text, `captures:${captureId}:raw_text`),
+        null,
+        clientId,
+        out ? await repo.cipher.encrypt(JSON.stringify(out), `captures:${captureId}:parse`) : null,
+        PARSER_VERSION,
+        model,
+      )
+      .run();
+  } catch (e) {
+    // The same note sent twice at once (a retry racing the first try): the other request won the unique client_id.
+    const dup = clientId ? await duplicateOf(repo, clientId) : null;
+    if (dup) return dup;
+    throw e;
+  }
 
   // The note is about an open item that was offered to the model: add it to that item instead of making a new one.
   // The client shows "Updated" with "Make it a new item instead" and "Undo" (revertUpdate).
@@ -330,6 +334,36 @@ export async function captureNote(repo: Repo, { text, source, clientId, captured
   };
 }
 
+/** While a chat turn this young has no reply yet, it is taken to be still running. */
+export const CHAT_TURN_GRACE_MS = 2 * 60_000;
+
+/**
+ * A note the server already has under this client id, so a resend after a lost response changes nothing and costs
+ * no model call. Three cases: it made an item; it was added to an existing item (no item carries its capture id, so
+ * the update event names the item); or it was sent to the conversation first and the phone, not hearing back, now
+ * sends it as a note. In that last case the conversation has it (or is still answering), so nothing is saved twice.
+ */
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+async function duplicateOf(repo: Repo, clientId: string): Promise<Record<string, any> | null> {
+  const cap = await repo.db.prepare("SELECT id FROM captures WHERE client_id = ?").bind(clientId).first<{ id: string }>();
+  if (cap) {
+    let row = await repo.db.prepare("SELECT * FROM items WHERE capture_id = ? ORDER BY id LIMIT 1").bind(cap.id).first<ItemRow>();
+    if (!row) {
+      const ev = await repo.db
+        .prepare("SELECT item_id FROM events WHERE type IN ('update', 'update_undone') AND json_extract(payload_json, '$.capture_id') = ? LIMIT 1")
+        .bind(cap.id)
+        .first<{ item_id: string | null }>();
+      if (ev?.item_id) row = await repo.getItemRow(ev.item_id);
+    }
+    return { type: "capture", item: row ? (await repo.itemViews([row]))[0] : null, question: null, duplicate: true, capture_id: cap.id };
+  }
+  const msg = await repo.db.prepare("SELECT id, created_at FROM chat_messages WHERE client_id = ?").bind(clientId).first<{ id: string; created_at: string }>();
+  if (!msg) return null;
+  const replied = await repo.db.prepare("SELECT 1 FROM chat_messages WHERE role = 'assistant' AND id > ? LIMIT 1").bind(msg.id).first();
+  if (!replied && Date.now() - Date.parse(msg.created_at) >= CHAT_TURN_GRACE_MS) return null; // that turn died: save the note
+  return { type: "capture", item: null, question: null, duplicate: true, in_chat: true };
+}
+
 const RELATED_MAX = 5;
 const STOP = new Set("about after again also been before could from have just like made make need only over some than that them then they this told want were what when where which will with would your".split(" "));
 const words = (t: string) => new Set(t.toLowerCase().split(/[^a-z0-9\u00c0-\u024f]+/).filter((w) => w.length >= 4 && !STOP.has(w)));
@@ -414,6 +448,8 @@ async function insertItem(repo: Repo, { captureId, cap, text, now, tz, people, t
     const r = resolveTimeRef({ type: "date", date: civilToIso(civilOf(win.start, tz)), time: cap.when.time }, now, tz);
     if (r) win = r;
   }
+  // "Rent on the 31st every month" stays on the 31st (see pinMonthDay). Only when the user gave the day.
+  const rule = rrule && win && !first ? pinMonthDay(rrule, civilOf(win.start, tz)) : rrule;
   const itemId = ulid();
   const iso = now.toISOString();
   const confidence = Math.max(0, Math.min(1, Number(cap.confidence) || 0));
@@ -437,7 +473,7 @@ async function insertItem(repo: Repo, { captureId, cap, text, now, tz, people, t
       win?.dueAt ? win.dueAt.toISOString() : null,
       cap.place_hint?.slice(0, 100) ?? null,
       confidence,
-      rrule,
+      rule,
       iso,
       iso,
     )
@@ -447,7 +483,7 @@ async function insertItem(repo: Repo, { captureId, cap, text, now, tz, people, t
   const cat = category(cap.subtype === "none" ? null : cap.subtype);
   if (cat) {
     const currency = (await getSetting(repo.db, "currency")) ?? "USD";
-    await applyCategory(repo, itemId, { subtype: cat.subtype, attrs: cap.attrs, thing: thing ? { name: thing.name, kind: thing.kind } : null, recurrence: rrule }, tz, currency);
+    await applyCategory(repo, itemId, { subtype: cat.subtype, attrs: cap.attrs, thing: thing ? { name: thing.name, kind: thing.kind } : null, recurrence: rule }, tz, currency);
   }
   // A plain task or note about an owned object ("change the AC filter") is still linked to it.
   if (thing && !cat?.thing) await linkThing(repo, itemId, thing.id);
@@ -474,6 +510,9 @@ export async function revertUpdate(repo: Repo, req: Request, captureId: string, 
     .bind(...UPDATE_COLUMNS.map((c) => prev[c] ?? null), now.toISOString(), ev.item_id)
     .run();
   await repo.db.prepare("UPDATE events SET type = 'update_undone' WHERE id = ?").bind(ev.id).run();
+  // If the note had moved the item, its date is back: "prepare 7 days before" reminders follow it back too.
+  const restored = await repo.getItemRow(ev.item_id);
+  if (restored?.subtype) await syncItemTriggers(repo, restored, tz);
   let itemId = ev.item_id;
   if (body.as_new === true) {
     const c = await repo.db.prepare("SELECT raw_text_enc, parse_enc FROM captures WHERE id = ?").bind(captureId).first<{ raw_text_enc: string; parse_enc: string | null }>();
@@ -640,13 +679,19 @@ async function recall(repo: Repo, question: string, r: RecallOut, people: Person
     rows = (await repo.db.prepare(q.sql).bind(...q.params).all<ItemRow>()).results;
   } else {
     const created = resolveTimeRef(r.created, now, tz);
-    const vec = await embed(repo.env, r.topic || question);
-    const hits = await searchVectors(
-      repo.env,
-      vec,
-      10,
-      created ? { start: created.start.toISOString(), end: created.end.toISOString() } : null,
-    );
+    let hits: Awaited<ReturnType<typeof searchVectors>> = [];
+    try {
+      hits = await searchVectors(
+        repo.env,
+        await embed(repo.env, r.topic || question),
+        10,
+        created ? { start: created.start.toISOString(), end: created.end.toISOString() } : null,
+      );
+    } catch (e) {
+      // Search (embeddings) is down: say so, rather than failing the whole request.
+      console.warn("recall search failed", e instanceof Error ? e.message : e);
+      return { answer: "I couldn't search your notes just now. Try again in a moment.", items: [] };
+    }
     if (hits.length) {
       const ids = hits.map((h) => h.itemId);
       const { results } = await repo.db

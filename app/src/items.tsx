@@ -22,6 +22,13 @@ export function iconFor(item: Pick<Item, "subtype" | "from_reminder" | "kind">):
 export function ItemRow({ item, onChange }: { item: Item; onChange: () => void }) {
   const [menu, setMenu] = useState(false);
   const [done, setDone] = useState(item.status !== "open");
+  // The tick is shown at once, then the row follows the server: a repeating item that moved to its next date, an
+  // undo, or a failed request must not leave it looking done.
+  useEffect(() => {
+    // updated_at is what moves when a repeating item rolls on: its status stays "open".
+    void item.updated_at;
+    setDone(item.status !== "open");
+  }, [item.status, item.updated_at]);
   async function act(action: string, preset?: string) {
     haptic();
     if (action === "done") setDone(true);
@@ -30,6 +37,8 @@ export function ItemRow({ item, onChange }: { item: Item; onChange: () => void }
     try {
       await api(`/api/items/${item.id}/act`, { body: { action, preset } });
       offerUndo(item.id, action, onChange);
+    } catch {
+      setDone(item.status !== "open");
     } finally {
       onChange();
     }
@@ -164,9 +173,13 @@ export function ItemDetail({ id, people, onBack }: { id: string; people: Person[
   }
   async function act(action: string) {
     haptic();
-    const r = await api<{ item: Item }>(`/api/items/${id}/act`, { body: { action } });
-    setItem(r.item);
-    offerUndo(id, action, () => api<{ item: Item }>(`/api/items/${id}`).then((x) => setItem(x.item)));
+    try {
+      const r = await api<{ item: Item }>(`/api/items/${id}/act`, { body: { action } });
+      setItem(r.item);
+      offerUndo(id, action, () => api<{ item: Item }>(`/api/items/${id}`).then((x) => setItem(x.item)));
+    } catch (e) {
+      setErr(errText(e));
+    }
   }
   async function remove() {
     if (!confirm("Delete this item and its original note for good?")) return;
@@ -339,14 +352,25 @@ export function ItemDetail({ id, people, onBack }: { id: string; people: Person[
   );
 }
 
+/** The site's name for a saved link, or null when it is not a web address (then it is shown as plain text). */
+function hostOf(url: string): string | null {
+  try {
+    const u = new URL(url);
+    return u.protocol === "https:" || u.protocol === "http:" ? u.hostname : null;
+  } catch {
+    return null;
+  }
+}
+
 function FieldRow({ label, value, url, phone }: { label: string; value: string; url: string | null; phone: string | null }) {
+  const host = url ? hostOf(url) : null;
   return (
     <>
       <div className="k">{label}</div>
       <div className="v">
-        {url ? (
+        {url && host ? (
           <a href={url} target="_blank" rel="noopener noreferrer nofollow">
-            {new URL(url).hostname}
+            {host}
           </a>
         ) : phone ? (
           <a href={`tel:${phone.replace(/[^\d+]/g, "")}`}>{value}</a>

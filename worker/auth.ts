@@ -170,7 +170,7 @@ async function clearAttempts(env: Env, cipher: Cipher, req: Request): Promise<vo
  * Password verifier: HMAC-SHA-256 over username + password, keyed by a key derived from DATA_KEY (a pepper held only
  * in Worker secrets). Workers cannot run PBKDF2 above 100,000 iterations, and the free plan allows ~10 ms CPU per
  * request, so a slow hash is not available here. Instead: the verifier is useless without the Worker secret, the
- * password must be 12+ characters and not trivial, and attempts are rate limited per IP and globally.
+ * password must pass the rules in core/password.ts (8+ characters, mixed, not a common one), and attempts are rate limited per IP and globally.
  */
 async function passwordVerifier(cipher: Cipher, username: string, password: string): Promise<string> {
   return cipher.mac(`password:v2:${username}:${password.normalize("NFKC")}`);
@@ -485,7 +485,12 @@ export async function handleAuth(env: Env, req: Request, path: string, cipher: C
 
   if (path.startsWith("/api/auth/passkeys/") && req.method === "DELETE") {
     requireFresh(session);
-    const id = decodeURIComponent(path.slice("/api/auth/passkeys/".length));
+    let id: string;
+    try {
+      id = decodeURIComponent(path.slice("/api/auth/passkeys/".length));
+    } catch {
+      throw new HttpError(400, "bad_request");
+    }
     // With password sign-in off, the last passkey is the only way in: removing it would lock the owner out for good
     // (only a manual database reset gets back in). Same rule as turning password sign-in off without a passkey.
     if (await passwordLoginOff(db)) {

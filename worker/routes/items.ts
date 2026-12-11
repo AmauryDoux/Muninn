@@ -110,9 +110,10 @@ export async function patchItem(repo: Repo, req: Request, id: string, tz: string
       set("window_start", w.start.toISOString());
       set("window_end", w.end.toISOString());
     }
-    // A new time means the reminders should fire again.
+    // A new time means the reminders should fire again, and an earlier snooze no longer holds them back.
     set("reminded_start_at", null);
     set("reminded_end_at", null);
+    if (row.snoozed_until) set("snoozed_until", null);
   }
   if (!sets.length) throw new HttpError(400, "nothing_to_change");
   sets.push("updated_at = ?");
@@ -126,7 +127,7 @@ export async function patchItem(repo: Repo, req: Request, id: string, tz: string
   }
   // Dates and people feed category triggers ("prepare 7 days before the recital").
   if (row.subtype) await syncItemTriggers(repo, (await repo.getItemRow(id))!, tz);
-  const fields = Object.keys(before).filter((k) => !k.startsWith("reminded_") && k !== "title_enc" && k !== "details_enc");
+  const fields = Object.keys(before).filter((k) => !k.startsWith("reminded_") && k !== "snoozed_until" && k !== "title_enc" && k !== "details_enc");
   await repo.event("correction", {
     itemId: id,
     payload: { fields, enc: await repo.cipher.encrypt(JSON.stringify({ before: pick(before, fields), after: pick(after, fields) }), `events:${id}:correction`) },
@@ -182,23 +183,9 @@ export async function actOnItem(repo: Repo, req: Request, id: string, rs: Remind
       await repo.event("snooze", { itemId: id, nudgeType: nudge, payload: { preset: body.preset, prev } });
       break;
     }
-    case "undo": {
-      // Puts back the item as it was before the last done, dismiss or snooze, if that was in the last 10 minutes.
-      const last = await repo.db
-        .prepare("SELECT id, type, payload_json FROM events WHERE item_id = ? AND type IN ('done', 'dismiss', 'snooze') AND at >= ? ORDER BY at DESC LIMIT 1")
-        .bind(id, new Date(now.getTime() - UNDO_WINDOW_MS).toISOString())
-        .first<{ id: string; type: string; payload_json: string | null }>();
-      const before = last?.payload_json ? (JSON.parse(last.payload_json) as { prev?: Record<string, string | null> }).prev : undefined;
-      if (!last || !before) throw new HttpError(409, "nothing_to_undo", "Too late to undo.");
-      await repo.db
-        .prepare(`UPDATE items SET ${UNDO_COLUMNS.map((c) => `${c} = ?`).join(", ")}, updated_at = ? WHERE id = ?`)
-        .bind(...UNDO_COLUMNS.map((c) => before[c] ?? null), iso, id)
-        .run();
-      // The undone event no longer counts (tips learn from done/dismiss/snooze).
-      await repo.db.prepare("UPDATE events SET type = ? WHERE id = ?").bind(`${last.type}_undone`, last.id).run();
-      if (row.subtype) await syncItemTriggers(repo, (await repo.getItemRow(id))!, rs.tz);
+    case "undo":
+      await undoLastAction(repo, row, rs.tz, UNDO_WINDOW_MS, now);
       break;
-    }
     case "act":
       // Opened from a nudge and acted on, without completing.
       await repo.event("act", { itemId: id, nudgeType: nudge });
@@ -211,6 +198,26 @@ export async function actOnItem(repo: Repo, req: Request, id: string, rs: Remind
 
 const UNDO_WINDOW_MS = 10 * 60_000;
 const UNDO_COLUMNS = ["status", "window_start", "window_end", "due_at", "snoozed_until", "reminded_start_at", "reminded_end_at"] as const;
+
+/**
+ * Puts an item back as it was before its last done, dismiss or snooze, if that happened within `windowMs` (10 minutes
+ * for the toast in the lists; the conversation gives its own cards 30).
+ */
+export async function undoLastAction(repo: Repo, row: ItemRow, tz: string, windowMs = UNDO_WINDOW_MS, now = new Date()): Promise<void> {
+  const last = await repo.db
+    .prepare("SELECT id, type, payload_json FROM events WHERE item_id = ? AND type IN ('done', 'dismiss', 'snooze') AND at >= ? ORDER BY at DESC LIMIT 1")
+    .bind(row.id, new Date(now.getTime() - windowMs).toISOString())
+    .first<{ id: string; type: string; payload_json: string | null }>();
+  const before = last?.payload_json ? (JSON.parse(last.payload_json) as { prev?: Record<string, string | null> }).prev : undefined;
+  if (!last || !before) throw new HttpError(409, "nothing_to_undo", "Too late to undo.");
+  await repo.db
+    .prepare(`UPDATE items SET ${UNDO_COLUMNS.map((c) => `${c} = ?`).join(", ")}, updated_at = ? WHERE id = ?`)
+    .bind(...UNDO_COLUMNS.map((c) => before[c] ?? null), now.toISOString(), row.id)
+    .run();
+  // The undone event no longer counts (tips learn from done/dismiss/snooze).
+  await repo.db.prepare("UPDATE events SET type = ? WHERE id = ?").bind(`${last.type}_undone`, last.id).run();
+  if (row.subtype) await syncItemTriggers(repo, (await repo.getItemRow(row.id))!, tz);
+}
 
 /**
  * Moves an item to a new day or time (said in the chat, or in a note: "the dentist moved to Friday at 3"). Reminders
