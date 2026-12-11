@@ -140,7 +140,7 @@ async function api(req: Request, env: Env, ctx?: ExecutionContext): Promise<Resp
   if (path === "/api/people" && m === "GET") return listPeople(repo);
   if (path === "/api/people" && m === "POST") return createPerson(repo, req);
   if ((mm = path.match(new RegExp(`^/api/people/${ID}$`)))) {
-    if (m === "PATCH") return patchPerson(repo, req, mm[1]);
+    if (m === "PATCH") return patchPerson(repo, req, mm[1], rs.tz);
     if (m === "DELETE") {
       requireFresh(session);
       return deletePerson(repo, mm[1], rs.tz);

@@ -38,13 +38,14 @@ import {
 import { addDays, civilOf, civilToIso, localParts, parseCivil, resolveTimeRef, startOfLocalDay } from "./core/time";
 import { addFactSmart } from "./engine";
 import { getSetting, setSetting } from "./lib/settings";
+import { degreeRange, styleFor } from "./core/units";
 import type { ReminderSettings } from "./core/reminders";
 import { HttpError, json, readJson, str } from "./lib/http";
 import { logModelError, logUsage } from "./lib/usage";
 import { ulid } from "./lib/ulid";
 import type { ItemRow, ItemView, Repo } from "./repo";
 import { advise, captureNote, revertUpdate, toAnswerItems, type Because } from "./routes/capture";
-import { actOnItem, getItem, moveItem, unmoveItem } from "./routes/items";
+import { actOnItem, getItem, moveItem, undoLastAction, unmoveItem } from "./routes/items";
 import { searchVectors } from "./vectors";
 import { CalendarWriteError, createEvent, deleteCreatedEvent, eventTarget, moveEvent, restoreEvent, writableAccount } from "./google";
 import { eventTitle } from "./core/gcal";
@@ -52,9 +53,14 @@ import { eventTitle } from "./core/gcal";
 const SUMMARY_KEY = "chat_summary";
 const UNDO_WINDOW_MS = 30 * 60_000;
 const PENDING_TTL_MS = 24 * 3600_000;
+/** A message with no reply after this long is a turn that died, not one still running (a turn takes seconds). */
+const TURN_GRACE_MS = 2 * 60_000;
 const WEEKDAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 /** Keys and values that look like secrets are never remembered: the chat is not a password store. */
-const SECRET_KEY = /(pass(word|code|phrase)?|pin|cvv|cvc|ssn|social_security|card_number|credit_card|iban|account_number|secret|token|api_key|otp|2fa)/;
+// Short words only count as whole parts of the key: "pin" must not refuse shipping_address or pref_camping, nor
+// "pass" a passport_expiry, which are exactly the facts worth remembering.
+export const SECRET_KEY =
+  /pass(word|code|phrase)|passwd|(^|_)(pwd|pin|pin_?code|cvv|cvc|ssn|otp|2fa|iban|token|api_key|card_number|credit_card|account_number|social_security\w*)(_|$)|(^|_)secret(_(key|code|word|answer|question))?$/;
 const CARD_LIKE = /\b(?:\d[ -]?){13,19}\b/;
 
 export interface ActionView {
@@ -431,6 +437,7 @@ async function planDayTool(st: TurnState, input: Record<string, unknown>): Promi
   const date = planDate(asString(input.date, 10), st.now, st.rs.tz);
   if (!date) return fail(`date must be YYYY-MM-DD, from today up to ${PLAN_DAYS_AHEAD} days ahead.`);
   const plan = await buildPlan(st.repo, date, st.now, st.rs, st.events);
+  const { fahrenheit } = styleFor(await getSetting(st.repo.db, "currency"));
   const blocks = plan.blocks.map((b) => {
     const at = `${hhmm(b.start)}-${hhmm(b.end)}`;
     switch (b.kind) {
@@ -457,7 +464,8 @@ async function planDayTool(st: TurnState, input: Record<string, unknown>): Promi
   return ok({
     date: plan.date,
     planned_hours: `${hhmm(plan.start)}-${hhmm(plan.end)}`,
-    ...(plan.weather ? { weather_celsius: { low: Math.round(plan.weather.tmin), high: Math.round(plan.weather.tmax), rain_chance: plan.weather.rain } } : {}),
+    // Already in the user's unit: the assistant repeats it as written.
+    ...(plan.weather ? { weather: { temperature: degreeRange(plan.weather.tmin, plan.weather.tmax, fahrenheit), rain_chance_percent: plan.weather.rain } } : {}),
     moments: plan.moments.map((m) => m.title),
     all_day_events: plan.allDay.map((a) => ({ untrusted: untrustedText(a.title) })),
     blocks,
@@ -671,7 +679,8 @@ async function execute(repo: Repo, rs: ReminderSettings, people: Person[], id: s
       const body = action === "done" ? { action: "done" } : { action: "snooze", preset: SNOOZE_ACTIONS[action as keyof typeof SNOOZE_ACTIONS] };
       const res = await actOnItem(repo, internalRequest(body), itemId, rs);
       const item = ((await res.json()) as { item: ItemView }).item;
-      await finish("done", { item_id: itemId, action });
+      // `at` lets an undo tell whether the item changed again since (then it is too late, as for a move).
+      await finish("done", { item_id: itemId, action, at: item.updated_at });
       return { ...base, status: "done", label: `${action === "done" ? "Done" : "Snoozed"}: ${item.title}`, item };
     }
     if (tool === "move_item") {
@@ -748,26 +757,47 @@ export async function chatTurn(repo: Repo, req: Request, rs: ReminderSettings, e
   if (!text) throw new HttpError(400, "empty");
   const clientId = body.client_id == null ? null : str(body.client_id, "client_id", 64);
 
+  const now = new Date();
+  let userId: string | null = null;
+  let userAt = now.toISOString();
+  let cutOff = false;
   if (clientId) {
     // A resend after a lost response: the first answer, not a second turn.
     const prev = await repo.db.prepare("SELECT * FROM chat_messages WHERE client_id = ?").bind(clientId).first<MsgRow>();
     if (prev) {
       const reply = await repo.db.prepare("SELECT * FROM chat_messages WHERE role = 'assistant' AND id > ? ORDER BY id LIMIT 1").bind(prev.id).first<MsgRow>();
-      if (!reply) throw new HttpError(409, "in_progress", "Still working on that one.");
-      const [u, a] = await Promise.all([decryptRow(repo, prev), decryptRow(repo, reply)]);
-      return json({ user: strip(u), reply: strip(a), duplicate: true });
+      if (reply) {
+        const [u, a] = await Promise.all([decryptRow(repo, prev), decryptRow(repo, reply)]);
+        return json({ user: strip(u), reply: strip(a), duplicate: true });
+      }
+      if (now.getTime() - Date.parse(prev.created_at) < TURN_GRACE_MS) throw new HttpError(409, "in_progress", "Still working on that one.");
+      // The first try died before it answered (the Worker was cut off). Answer it now instead of refusing forever.
+      // If it had already changed something, don't run the tools a second time: say so and let the user look.
+      userId = prev.id;
+      userAt = prev.created_at;
+      cutOff = !!(await repo.db.prepare("SELECT 1 FROM chat_actions WHERE message_id = ? LIMIT 1").bind(prev.id).first());
     }
   }
 
-  const now = new Date();
-  const userId = await insertMessage(repo, { role: "user", text, clientId, at: now.toISOString() });
-  const result = await runTurn(repo, rs, now, userId, text, events);
+  userId ??= await insertMessage(repo, { role: "user", text, clientId, at: userAt });
+  let result: Awaited<ReturnType<typeof runTurn>>;
+  const lost = (said: string) => ({ text: said, meta: { actions: [], because: [], disclaimer: null, items: [], ai_error: null } as ChatMeta, untrusted: false });
+  if (cutOff) result = lost("I was cut off while answering that. What I had already done is saved: check Today, and tell me if something is missing.");
+  else {
+    try {
+      result = await runTurn(repo, rs, now, userId, text, events);
+    } catch (e) {
+      // Every message gets a reply: without one, a resend would be told "still working" until the end of time.
+      console.error("chat turn failed", e instanceof Error ? e.stack : e);
+      result = lost("Something went wrong on my side. Nothing you said was lost; try again in a moment.");
+    }
+  }
   const replyId = await insertMessage(repo, { role: "assistant", text: result.text, meta: result.meta, untrusted: result.untrusted, at: new Date().toISOString() });
   const job = summarizeIfDue(repo).catch((e) => console.warn("chat summary failed", e instanceof Error ? e.message : e));
   if (waitUntil) waitUntil(job);
   else await job;
   return json({
-    user: { id: userId, role: "user", text, created_at: now.toISOString(), meta: null },
+    user: { id: userId, role: "user", text, created_at: userAt, meta: null },
     reply: { id: replyId, role: "assistant", text: result.text, created_at: new Date().toISOString(), meta: result.meta },
   });
 }
@@ -943,8 +973,13 @@ export async function summarizeIfDue(repo: Repo): Promise<boolean> {
   const text = res.content.flatMap((b) => (b.type === "text" ? [b.text] : [])).join("\n").trim().slice(0, SUMMARY_MAX_CHARS);
   if (res.stop_reason === "refusal" || !text) return false;
   await setSetting(repo.db, SUMMARY_KEY, await repo.cipher.encrypt(text, SUMMARY_KEY));
+  // In chunks: D1 takes at most 100 bound values, and a backlog (after days without AI budget) can be longer. One
+  // oversized statement would fail every time, and every turn would pay for a summary that is never marked done.
   const ids = older.map((m) => m.id);
-  await repo.db.prepare(`UPDATE chat_messages SET summarized = 1 WHERE id IN (${ids.map(() => "?").join(",")})`).bind(...ids).run();
+  for (let i = 0; i < ids.length; i += 90) {
+    const chunk = ids.slice(i, i + 90);
+    await repo.db.prepare(`UPDATE chat_messages SET summarized = 1 WHERE id IN (${chunk.map(() => "?").join(",")})`).bind(...chunk).run();
+  }
   return true;
 }
 
@@ -1022,7 +1057,12 @@ async function undo(repo: Repo, rs: ReminderSettings, tool: string, r: Record<st
     return;
   }
   if (tool === "update_item") {
-    await actOnItem(repo, internalRequest({ action: "undo" }), String(r.item_id), rs);
+    const row = await repo.getItemRow(String(r.item_id));
+    if (!row) throw tooLate();
+    // Only this card's own change is taken back: if the item was done, snoozed or edited again since, undoing "the
+    // last action" would revert that other change instead.
+    if (r.at && row.updated_at !== r.at) throw new HttpError(409, "too_late", "That changed again since, so it can't be undone from here.");
+    await undoLastAction(repo, row, rs.tz, UNDO_WINDOW_MS, new Date(now));
     return;
   }
   if (tool === "move_item") {

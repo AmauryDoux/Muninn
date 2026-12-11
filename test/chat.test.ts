@@ -159,6 +159,44 @@ describe("a turn", () => {
     expect((await say("ok")).reply.text).toBe("Sure.");
   });
 
+  it("a turn that crashes still gets a reply, so a resend is never stuck on 'still working'", async () => {
+    // Break something outside the model call: the context pack reads people.
+    const people = repo.people.bind(repo);
+    let calls = 0;
+    repo.people = async () => {
+      if (++calls === 1) throw new Error("D1 hiccup");
+      return people();
+    };
+    const b = await say("hello", "c-crash");
+    expect(b.reply.text).toMatch(/went wrong on my side/);
+    const again = await say("hello", "c-crash");
+    expect(again.duplicate).toBe(true);
+  });
+
+  it("a message whose first try died unanswered is answered on the resend", async () => {
+    const { insertMessage } = await import("../worker/chat");
+    await insertMessage(repo, { role: "user", text: "hello", clientId: "c-dead", at: new Date(Date.now() - 5 * 60_000).toISOString() });
+    script = () => [reply("Here now.")];
+    const b = await say("hello", "c-dead");
+    expect(b.reply.text).toBe("Here now.");
+    expect((await repo.db.prepare("SELECT COUNT(*) AS n FROM chat_messages WHERE role = 'user'").first<{ n: number }>())!.n).toBe(1);
+    // A young one is still taken to be running.
+    await new Promise((r) => setTimeout(r, 5));
+    await insertMessage(repo, { role: "user", text: "wait", clientId: "c-young", at: new Date().toISOString() });
+    const r = await chatTurn(repo, post("/api/chat", { text: "wait", client_id: "c-young" }), rs(), source).catch((e) => e);
+    expect((r as { code: string }).code).toBe("in_progress");
+  });
+
+  it("a message the chat already has is not saved again when the phone falls back to a note", async () => {
+    parseReply = () => capture({ title: "Buy milk" });
+    script = (_r, s) => (s > 0 ? [reply("Saved.")] : [use("save_note", { text: "buy milk" })]);
+    await say("buy milk", "c-both");
+    const { handleCapture } = await import("../worker/routes/capture");
+    const r = (await (await handleCapture(repo, post("/api/capture", { text: "buy milk", client_id: "c-both" }), TZ)).json()) as Record<string, unknown>;
+    expect(r).toMatchObject({ duplicate: true, in_chat: true, item: null });
+    expect((await repo.db.prepare("SELECT COUNT(*) AS n FROM items").first<{ n: number }>())!.n).toBe(1);
+  });
+
   it("the same client_id returns the first answer without a second model call", async () => {
     script = () => [reply("Once.")];
     await say("hello", "c-1");
@@ -277,6 +315,30 @@ describe("changing items", () => {
     expect((await repo.getItemRow(id))!.status).toBe("open");
   });
 
+  it("undo only takes back the card's own change: not after the item changed again", async () => {
+    const id = await openItem("Pay rent");
+    script = (_r, s) => (s > 0 ? [reply("Snoozed.")] : [use("update_item", { item_id: id, action: "snooze_tomorrow" })]);
+    const b = await say("remind me about the rent tomorrow");
+    expect((await repo.getItemRow(id))!.snoozed_until).toBeTruthy();
+    // Later the user marks it done from the list.
+    await new Promise((r) => setTimeout(r, 5));
+    const { actOnItem } = await import("../worker/routes/items");
+    await actOnItem(repo, post(`/api/items/${id}/act`, { action: "done" }), id, rs());
+    // The old card's Undo used to reopen it (it reverted the item's latest action, whatever it was).
+    expect((await act(b.reply.meta.actions[0].id, "undo")).error).toBe("too_late");
+    expect((await repo.getItemRow(id))!.status).toBe("done");
+  });
+
+  it("the card's undo has the chat's 30 minutes, not the list toast's 10", async () => {
+    const id = await openItem("Pay rent");
+    script = (_r, s) => (s > 0 ? [reply("Done.")] : [use("update_item", { item_id: id, action: "done" })]);
+    const b = await say("I paid the rent");
+    // 20 minutes pass.
+    await repo.db.prepare("UPDATE events SET at = ? WHERE item_id = ? AND type = 'done'").bind(new Date(Date.now() - 20 * 60_000).toISOString(), id).run();
+    expect((await act(b.reply.meta.actions[0].id, "undo")).action.status).toBe("undone");
+    expect((await repo.getItemRow(id))!.status).toBe("open");
+  });
+
   // A day well ahead, as YYYY-MM-DD, with its weekday for the label.
   const ahead = (days: number) => new Date(Date.now() + days * 86400_000).toISOString().slice(0, 10);
 
@@ -363,6 +425,15 @@ describe("remembering", () => {
     const after = await repo.db.prepare("SELECT id, active FROM facts WHERE key = 'pref_brief_style'").all<{ id: string; active: number }>();
     expect(after.results.find((f) => f.id === old)!.active).toBe(1);
     expect(after.results.filter((f) => f.active === 1)).toHaveLength(1);
+  });
+
+  it("remembers ordinary facts whose key merely contains a short secret word (shipping, passport, opinion)", async () => {
+    const { SECRET_KEY } = await import("../worker/chat");
+    for (const k of ["shipping_address", "passport_expiry", "pref_camping", "opinion_on_cilantro", "secret_santa_recipient", "favorite_topping"]) expect(SECRET_KEY.test(k), k).toBe(false);
+    for (const k of ["wifi_password", "passcode", "door_pin", "pin", "bank_pin_code", "ssn", "api_key", "garage_token", "secret", "client_secret", "social_security_number"]) expect(SECRET_KEY.test(k), k).toBe(true);
+    script = (_r, s) => (s === 0 ? [use("remember", { about: "me", key: "shipping_address", value: "12 Oak Lane" })] : [reply("Got it.")]);
+    await say("my shipping address is 12 Oak Lane");
+    expect((await repo.db.prepare("SELECT COUNT(*) AS n FROM facts WHERE key = 'shipping_address'").first<{ n: number }>())!.n).toBe(1);
   });
 
   it("never remembers passwords or card numbers, and not about unknown people", async () => {

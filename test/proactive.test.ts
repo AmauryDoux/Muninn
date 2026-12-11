@@ -180,7 +180,7 @@ describe("cron: proactive pushes", () => {
     await runScheduled(env, new Date("2026-11-24T15:50:00Z"));
     const heads = sent.filter((p) => p.tag === "event-ev1");
     expect(heads).toHaveLength(1);
-    expect(heads[0]).toMatchObject({ title: "Dentist", body: "10:00, in 15 minutes" });
+    expect(heads[0]).toMatchObject({ title: "Dentist", body: "10:00 AM, in 15 minutes" });
 
     await env.DB.prepare("UPDATE calendar_events SET start_at = '2026-11-24T16:30:00.000Z' WHERE id = 'ev1'").run();
     await runScheduled(env, new Date("2026-11-24T16:15:00Z"));
@@ -196,7 +196,7 @@ describe("cron: proactive pushes", () => {
     await env.DB.prepare("DELETE FROM items").run();
     await runScheduled(env, new Date("2026-11-24T13:00:00Z")); // 07:00 Chicago
     const brief = sent.find((p) => p.tag === "brief");
-    expect(brief?.body).toBe("1 event at 13:00\nComing up: Emma's birthday Thu");
+    expect(brief?.body).toBe("1 event at 1:00 PM\nComing up: Emma's birthday Thu");
     await runScheduled(env, new Date("2026-11-24T13:05:00Z"));
     expect(sent.filter((p) => p.tag === "brief")).toHaveLength(1);
   });

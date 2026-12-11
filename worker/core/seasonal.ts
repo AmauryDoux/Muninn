@@ -1,4 +1,5 @@
 // Pure seasonal logic: a starter checklist and weather cues from a 7-day forecast (Open-Meteo, free, no key).
+import { degrees } from "./units";
 
 export interface SeasonalTemplate {
   title: string;
@@ -84,16 +85,17 @@ export function weatherMatches(cue: string | null | undefined, s: WeatherSignals
   return !!(s as unknown as Record<string, boolean>)[cue];
 }
 
-export function describeWeather(cue: string, s: WeatherSignals): string {
+/** The forecast in words, in the user's unit (the signals themselves are always Celsius). */
+export function describeWeather(cue: string, s: WeatherSignals, fahrenheit = false): string {
   switch (cue) {
     case "cold":
-      return `lows average ${s.meanMin}°C this week`;
+      return `lows average ${degrees(s.meanMin, fahrenheit)} this week`;
     case "frost":
-      return `a low of ${s.minMin}°C is forecast`;
+      return `a low of ${degrees(s.minMin, fahrenheit)} is forecast`;
     case "warm":
-      return `lows average ${s.meanMin}°C this week`;
+      return `lows average ${degrees(s.meanMin, fahrenheit)} this week`;
     case "heat":
-      return `a high of ${s.maxMax}°C is forecast`;
+      return `a high of ${degrees(s.maxMax, fahrenheit)} is forecast`;
     default:
       return "";
   }

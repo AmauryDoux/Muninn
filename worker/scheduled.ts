@@ -27,6 +27,7 @@ import { googleEvents } from "./google";
 import { currentTips } from "./advice";
 import { civilToIso } from "./core/time";
 import { getSetting, setSetting } from "./lib/settings";
+import { clockText, styleFor } from "./core/units";
 import { eveningTalk, followUpTalk, morningTalk, talkEnabled, type TalkPush } from "./talk";
 
 export async function runScheduled(env: Env, now = new Date()): Promise<void> {
@@ -70,7 +71,7 @@ export async function runScheduled(env: Env, now = new Date()): Promise<void> {
     await job("talk-evening", () => eveningTalk(repo, rs, now, talkPush, googleEvents(repo)));
     await job("talk-follow-up", () => followUpTalk(repo, rs, now, talkPush));
   }
-  if (p.minute < 5) await housekeeping(env, now);
+  if (p.minute < 5) await job("housekeeping", () => housekeeping(env, now));
   if (p.minute < 5) await job("google-states", () => purgeGoogleStates(env.DB, repo.cipher, now));
   await job("google", () => syncGoogle(env, repo.cipher, now));
   if (env.BACKUPS && p.weekday === 0 && p.hour === 3 && p.minute < 5) await job("backup", () => backup(repo, now));
@@ -357,7 +358,8 @@ interface BriefExtras {
   dates: string[];
 }
 
-const hhmm = (iso: string, tz: string) => new Intl.DateTimeFormat("en-GB", { timeZone: tz, hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).format(new Date(iso));
+/** A start time as the user reads clocks: "3:00 PM" or "15:00" (see core/units.ts). */
+const clockOf = async (repo: Repo, iso: string, tz: string) => clockText(new Date(iso), tz, styleFor(await getSetting(repo.db, "currency")).h12);
 
 /** Today's calendar events and the important dates coming up, for the brief. Never throws: the brief goes out regardless. */
 async function briefExtras(repo: Repo, now: Date, tz: string): Promise<BriefExtras> {
@@ -371,7 +373,7 @@ async function briefExtras(repo: Repo, now: Date, tz: string): Promise<BriefExtr
       ...day.today.flatMap((e) => (e.kind === "date" ? [`${e.title} today`] : [])),
       ...day.soon.flatMap((e) => (e.kind === "date" && e.date <= soonLimit ? [`${e.title} ${wd(e.date)}`] : [])),
     ];
-    return { events: { count: evs.length, first: timed[0] ? hhmm(timed[0], tz) : null }, dates };
+    return { events: { count: evs.length, first: timed[0] ? await clockOf(repo, timed[0], tz) : null }, dates };
   } catch (e) {
     console.warn("brief extras unavailable", e instanceof Error ? e.message : e);
     return { events: { count: 0, first: null }, dates: [] };
@@ -408,7 +410,7 @@ async function eventHeadsUps(repo: Repo, rs: ReturnType<typeof reminderSettings>
       }
     }
     const minutes = Math.max(1, Math.round((Date.parse(ev.start_at) - now.getTime()) / 60_000));
-    const delivered = await pushAll(repo, eventNotice({ id: ev.id, title, at: hhmm(ev.start_at, rs.tz), minutes, location }), now);
+    const delivered = await pushAll(repo, eventNotice({ id: ev.id, title, at: await clockOf(repo, ev.start_at, rs.tz), minutes, location }), now);
     if (delivered === 0) {
       await recordPushFailure(db, now.toISOString(), "event");
       continue;

@@ -22,10 +22,11 @@ export async function createPerson(repo: Repo, req: Request): Promise<Response> 
   return json({ person: await repo.createPerson(name, relation, b.aliases === undefined ? [] : aliasesFrom(b.aliases)) });
 }
 
-export async function patchPerson(repo: Repo, req: Request, id: string): Promise<Response> {
+export async function patchPerson(repo: Repo, req: Request, id: string, tz = "UTC"): Promise<Response> {
   const p = (await repo.people()).find((x) => x.id === id);
   if (!p) throw new HttpError(404, "not_found");
   const b = await readJson<{ name?: unknown; relation?: unknown; aliases?: unknown }>(req);
+  const oldName = p.name;
   if (b.name !== undefined) p.name = str(b.name, "name", 80).trim() || p.name;
   if (b.aliases !== undefined) p.aliases = aliasesFrom(b.aliases);
   if (b.relation !== undefined && p.relation !== "self") {
@@ -33,7 +34,27 @@ export async function patchPerson(repo: Repo, req: Request, id: string): Promise
     if (r !== "self") p.relation = r;
   }
   await repo.updatePerson(p);
+  // Reminders carry the name in their title ("Emma's birthday in 7 days"): rebuild them, or the next one would
+  // still use the old name.
+  if (p.name !== oldName) {
+    await resyncPersonFacts(repo, p.id, tz);
+    await resyncItems(repo, await itemsOf(repo, p.id), tz);
+  }
   return json({ person: p });
+}
+
+/** Rebuilds the date reminders (birthday, anniversary...) of one person from their current facts. */
+async function resyncPersonFacts(repo: Repo, personId: string, tz: string): Promise<number> {
+  const { results: facts } = await repo.db
+    .prepare("SELECT id, key, value_enc FROM facts WHERE subject_type = 'person' AND subject_id = ? AND active = 1 ORDER BY created_at")
+    .bind(personId)
+    .all<{ id: string; key: string; value_enc: string }>();
+  const latest = new Map(facts.map((f) => [f.key, f]));
+  for (const f of latest.values()) {
+    const value = await repo.cipher.decrypt(f.value_enc, `facts:${f.id}:value`);
+    await syncFactTriggers(repo, { id: f.id, subjectType: "person", subjectId: personId, key: f.key, value }, tz);
+  }
+  return facts.length;
 }
 
 export async function deletePerson(repo: Repo, id: string, tz: string): Promise<Response> {
@@ -98,17 +119,9 @@ export async function mergePerson(repo: Repo, req: Request, fromId: string, tz: 
   if (into.relation === "other" && from.relation !== "other") into.relation = from.relation;
   await repo.updatePerson(into);
   // Date facts (birthdays) now belong to the kept person: rebuild their reminders with the right name.
-  const { results: facts } = await repo.db
-    .prepare("SELECT id, key, value_enc FROM facts WHERE subject_type = 'person' AND subject_id = ? AND active = 1 ORDER BY created_at")
-    .bind(into.id)
-    .all<{ id: string; key: string; value_enc: string }>();
-  const latest = new Map(facts.map((f) => [f.key, f]));
-  for (const f of latest.values()) {
-    const value = await repo.cipher.decrypt(f.value_enc, `facts:${f.id}:value`);
-    await syncFactTriggers(repo, { id: f.id, subjectType: "person", subjectId: into.id, key: f.key, value }, tz);
-  }
+  const movedFacts = await resyncPersonFacts(repo, into.id, tz);
   await resyncItems(repo, affected, tz);
-  return json({ person: into, moved_items: affected.length, moved_facts: facts.length });
+  return json({ person: into, moved_items: affected.length, moved_facts: movedFacts });
 }
 
 /** Everything Muninn knows, with source and date. Needs a fresh check (see router). */
