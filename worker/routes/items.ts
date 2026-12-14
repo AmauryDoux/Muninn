@@ -1,7 +1,7 @@
 import { personFromTypedName } from "./capture";
 import { dropItemVector, itemVectorId } from "../vectors";
 import { rollRecurring } from "../core/recurring";
-import { snoozeUntil, type ReminderSettings } from "../core/reminders";
+import { snoozeUntil, type ReminderSettings, type SnoozePreset } from "../core/reminders";
 import { syncItemTriggers } from "../engine";
 import { addDays, civilOf, parseCivil, resolveTimeRef, startOfLocalDay, type ResolvedWindow } from "../core/time";
 import { deleteItemFiles } from "./files";
@@ -138,12 +138,14 @@ function pick(o: Record<string, unknown>, keys: string[]) {
   return Object.fromEntries(keys.map((k) => [k, o[k]]));
 }
 
-const SNOOZES = new Set(["1h", "evening", "tomorrow", "next_week"]);
+const SNOOZES = new Set(["1h", "evening", "tomorrow", "weekend", "next_week"]);
+/** A picked snooze time may be up to a year ahead. */
+const MAX_SNOOZE_MS = 366 * 86_400_000;
 
 export async function actOnItem(repo: Repo, req: Request, id: string, rs: ReminderSettings): Promise<Response> {
   const row = await repo.getItemRow(id);
   if (!row) throw new HttpError(404, "not_found");
-  const body = await readJson<{ action?: unknown; preset?: unknown; nudge_type?: unknown }>(req);
+  const body = await readJson<{ action?: unknown; preset?: unknown; until?: unknown; nudge_type?: unknown }>(req);
   const now = new Date();
   const iso = now.toISOString();
   const nudge = typeof body.nudge_type === "string" ? body.nudge_type.slice(0, 40) : null;
@@ -173,13 +175,20 @@ export async function actOnItem(repo: Repo, req: Request, id: string, rs: Remind
       if (row.subtype) await syncItemTriggers(repo, { ...row, status: "open" }, rs.tz);
       break;
     case "snooze": {
-      if (typeof body.preset !== "string" || !SNOOZES.has(body.preset)) throw new HttpError(400, "bad_preset");
-      const until = snoozeUntil(body.preset as "1h", now, rs);
+      // A preset, or a time the user picked ("until", an ISO instant in the next year).
+      let until: Date;
+      if (body.until != null) {
+        until = new Date(str(body.until, "until", 40));
+        if (Number.isNaN(until.getTime()) || until <= now || until.getTime() - now.getTime() > MAX_SNOOZE_MS) throw new HttpError(400, "bad_until");
+      } else {
+        if (typeof body.preset !== "string" || !SNOOZES.has(body.preset)) throw new HttpError(400, "bad_preset");
+        until = snoozeUntil(body.preset as SnoozePreset, now, rs);
+      }
       await repo.db
         .prepare("UPDATE items SET snoozed_until = ?, reminded_start_at = NULL, updated_at = ? WHERE id = ?")
         .bind(until.toISOString(), iso, id)
         .run();
-      await repo.event("snooze", { itemId: id, nudgeType: nudge, payload: { preset: body.preset, prev } });
+      await repo.event("snooze", { itemId: id, nudgeType: nudge, payload: { preset: body.until != null ? "picked" : body.preset, prev } });
       break;
     }
     case "undo": {

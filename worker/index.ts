@@ -44,6 +44,7 @@ import {
   upcoming,
 } from "./routes/life";
 import { getInbox, markInboxSeen } from "./inbox";
+import { search } from "./routes/search";
 import { runScheduled } from "./scheduled";
 import { getReview } from "./routes/review";
 import { deleteFile, getFile, listFiles, uploadFile } from "./routes/files";
@@ -108,6 +109,7 @@ async function api(req: Request, env: Env, ctx?: ExecutionContext): Promise<Resp
   if ((mm = path.match(new RegExp(`^/api/captures/${ID}/revert-update$`))) && m === "POST") return revertUpdate(repo, req, mm[1], rs.tz);
   if (path === "/api/transcribe" && m === "POST") return transcribeAudio(repo, req);
   if (path === "/api/items" && m === "GET") return listItems(repo, url);
+  if (path === "/api/search" && m === "GET") return search(repo, url);
   if ((mm = path.match(new RegExp(`^/api/items/${ID}$`)))) {
     if (m === "GET") return getItem(repo, mm[1]);
     if (m === "PATCH") return patchItem(repo, req, mm[1], rs.tz);

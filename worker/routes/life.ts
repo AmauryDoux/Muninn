@@ -119,8 +119,10 @@ interface CreateBody {
 /** Create a categorised item from a form (the same rules as a parsed capture). */
 export async function createLifeItem(repo: Repo, req: Request, tz: string): Promise<Response> {
   const b = await readJson<CreateBody>(req);
-  const cat = category(typeof b.subtype === "string" ? b.subtype : null);
-  if (!cat) throw new HttpError(400, "bad_subtype");
+  // No subtype: a plain task from the quick add form (title, when, who, repeat), with no category fields.
+  const plain = b.subtype == null || b.subtype === "";
+  const cat = plain ? null : category(typeof b.subtype === "string" ? b.subtype : null);
+  if (!plain && !cat) throw new HttpError(400, "bad_subtype");
   const title = str(b.title, "title", 200).trim();
   if (!title) throw new HttpError(400, "empty_title");
   const details = b.details == null ? null : str(b.details, "details", 2000).trim() || null;
@@ -154,8 +156,14 @@ export async function createLifeItem(repo: Repo, req: Request, tz: string): Prom
       `INSERT INTO items (id, capture_id, kind, subtype, title_enc, details_enc, for_person_id, window_start, window_end, due_at, status, confidence, created_at, updated_at)
        VALUES (?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, 'open', 1, ?, ?)`,
     )
-    .bind(id, cat.kind, cat.subtype, await repo.cipher.encrypt(title, `items:${id}:title`), await repo.cipher.encryptNullable(details, `items:${id}:details`), personId, win?.start ?? null, win?.end ?? null, win?.due ?? null, iso, iso)
+    .bind(id, cat?.kind ?? "task", cat?.subtype ?? null, await repo.cipher.encrypt(title, `items:${id}:title`), await repo.cipher.encryptNullable(details, `items:${id}:details`), personId, win?.start ?? null, win?.end ?? null, win?.due ?? null, iso, iso)
     .run();
+  if (!cat) {
+    if (recurrence) await repo.db.prepare("UPDATE items SET recurrence = ? WHERE id = ?").bind(recurrence, id).run();
+    await repo.event("create", { itemId: id, payload: { form: true } });
+    const plainRow = (await repo.getItemRow(id))!;
+    return json({ item: (await repo.itemViews([plainRow]))[0], warnings: [] });
+  }
   const thingName = b.thing_name ? str(b.thing_name, "thing_name", 80).trim() : "";
   const errors = await applyCategory(
     repo,

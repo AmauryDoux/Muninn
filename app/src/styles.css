@@ -353,7 +353,21 @@ ul.list { list-style: none; padding: 0; margin: 0; }
 .kv > div:nth-child(-n + 2) { border-top: 0; }
 .kv .k { color: var(--muted); font-size: 14px; }
 .kv .v { font-size: 16px; overflow-wrap: anywhere; }
-.kv .v.tap { color: var(--text); }
+.kv .v.tap { color: var(--text); cursor: pointer; }
+/* A pencil after every value you can tap to change, so editing is visible. */
+.kv .v.tap::after {
+  content: ""; display: inline-block; width: 14px; height: 14px; margin-left: 8px; vertical-align: -1px; opacity: 0.45;
+  background: currentColor;
+  -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M4 20h4L19 9l-4-4L4 16z M13.5 6.5l4 4'/%3E%3C/svg%3E") center / contain no-repeat;
+  mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M4 20h4L19 9l-4-4L4 16z M13.5 6.5l4 4'/%3E%3C/svg%3E") center / contain no-repeat;
+}
+.title-row { align-items: flex-start; }
+form.searchbar {
+  flex-direction: row; align-items: center; gap: 8px; margin: 8px 0 12px; padding: 0 12px;
+  background: var(--surface-2); border-radius: 12px; color: var(--muted);
+}
+form.searchbar input, form.searchbar input:focus { flex: 1; width: auto; border: 0; box-shadow: none; background: transparent; padding: 0; font-size: 17px; color: var(--text); }
+.linklike { background: none; border: 0; padding: 0; text-align: left; color: inherit; font: inherit; }
 .back { display: inline-flex; align-items: center; gap: 2px; color: var(--accent); background: none; border: 0; font-size: 17px; min-height: 44px; padding: 0 4px 0 0; }
 .balance { display: flex; align-items: center; justify-content: space-between; padding: 12px 14px; }
 .balance + .balance { border-top: 1px solid var(--stroke); }
@@ -563,3 +577,10 @@ ol.steps {
 .plan-weather { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin: 0 4px 12px; font-size: 15px; color: var(--muted); }
 .plan .kicker .plan-kw { margin-left: auto; font-weight: 600; letter-spacing: 0; text-transform: none; color: var(--muted); font-size: 13px; }
 .plan-weather .plan-wet { flex-basis: 100%; padding-left: 22px; font-size: 14px; }
+
+/* Settings: what only the person running Muninn needs, folded away. */
+.advanced { margin: 18px 0; }
+.advanced > summary { cursor: pointer; color: var(--muted); font-size: 15px; padding: 10px 4px; list-style: none; }
+.advanced > summary::-webkit-details-marker { display: none; }
+.advanced > summary::before { content: "›"; display: inline-block; margin-right: 8px; transition: transform 0.2s; }
+.advanced[open] > summary::before { transform: rotate(90deg); }

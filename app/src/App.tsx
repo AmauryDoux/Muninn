@@ -17,6 +17,7 @@ import { PlanCard, PlanScreen } from "./plan";
 import { TzBanner, checkTz } from "./tzbanner";
 import { PushBanner } from "./pushbanner";
 import { InboxScreen } from "./inbox";
+import { SearchScreen } from "./search";
 import { routeFor, unreadLabel } from "./inboxroute";
 
 interface Status {
@@ -127,6 +128,8 @@ function Main({ hasPasskey, onSignedOut, onPasskeyAdded }: { hasPasskey: boolean
   );
   // Unread notifications: the bell's count and the Home Screen badge are the same number.
   const [unread, setUnread] = useState(0);
+  // A person picked in search: Memory opens scrolled to them.
+  const [focusPerson, setFocusPerson] = useState<string | null>(null);
   const loadUnread = useCallback(
     () =>
       api<{ unread: number }>("/api/inbox")
@@ -209,7 +212,7 @@ function Main({ hasPasskey, onSignedOut, onPasskeyAdded }: { hasPasskey: boolean
 
   const route = hash.match(/^#\/(item|life|thing)\/([0-9A-Za-z_]{2,40})$/);
   const planRoute = hash.match(/^#\/plan\/(today|\d{4}-\d{2}-\d{2})$/);
-  const sub = planRoute ? { kind: "plan", id: planRoute[1] } : route ? { kind: route[1], id: route[2] } : hash === "#/things" ? { kind: "things", id: "" } : hash === "#/digest" ? { kind: "digest", id: "" } : hash === "#/review" ? { kind: "review", id: "" } : hash === "#/inbox" ? { kind: "inbox", id: "" } : null;
+  const sub = planRoute ? { kind: "plan", id: planRoute[1] } : route ? { kind: route[1], id: route[2] } : hash === "#/things" ? { kind: "things", id: "" } : hash === "#/digest" ? { kind: "digest", id: "" } : hash === "#/review" ? { kind: "review", id: "" } : hash === "#/inbox" ? { kind: "inbox", id: "" } : hash === "#/search" ? { kind: "search", id: "" } : null;
   const back = () => {
     if (history.length > 1) history.back();
     else location.hash = "";
@@ -230,6 +233,9 @@ function Main({ hasPasskey, onSignedOut, onPasskeyAdded }: { hasPasskey: boolean
           <span className="brand">Muninn</span>
           <span className="spacer" />
           {queued > 0 && <span className="badge">{queued} waiting</span>}
+          <button className="iconbtn" aria-label="Search" onClick={() => (location.hash = "#/search")}>
+            <Icon name="search" />
+          </button>
           <button className="iconbtn bell" aria-label={unread ? `What's new, ${unread} unread` : "What's new"} onClick={() => (location.hash = "#/inbox")}>
             <Icon name="bell" />
             {unread > 0 && <span className="count">{unreadLabel(unread)}</span>}
@@ -273,6 +279,16 @@ function Main({ hasPasskey, onSignedOut, onPasskeyAdded }: { hasPasskey: boolean
               dispatchEvent(new HashChangeEvent("hashchange"));
             }}
           />
+        ) : sub?.kind === "search" ? (
+          <SearchScreen
+            onBack={back}
+            onPerson={(id) => {
+              setFocusPerson(id);
+              setTab("know");
+              history.replaceState(null, "", location.pathname + location.search);
+              dispatchEvent(new HashChangeEvent("hashchange"));
+            }}
+          />
         ) : sub?.kind === "plan" ? (
           <PlanScreen key={sub.id} date={sub.id} onBack={back} />
         ) : sub?.kind === "review" ? (
@@ -302,13 +318,14 @@ function Main({ hasPasskey, onSignedOut, onPasskeyAdded }: { hasPasskey: boolean
             )}
             {tab === "upcoming" && <CalendarTab items={items} onChange={loadItems} />}
             {tab === "life" && <LifeHome />}
-            {tab === "know" && <Know onPeopleChanged={loadPeople} />}
+            {tab === "know" && <Know onPeopleChanged={loadPeople} focus={focusPerson} onFocused={() => setFocusPerson(null)} />}
             {tab === "settings" && <Settings onSignedOut={onSignedOut} />}
           </>
         )}
       </main>
       {showComposer && (
         <CaptureBox
+          people={people}
           onCaptured={() => {
             loadItems();
             loadPeople();

@@ -136,7 +136,9 @@ export function planPush(args: {
 }
 
 /** Snooze presets the app offers. Returns the UTC instant to snooze until. */
-export function snoozeUntil(preset: "1h" | "evening" | "tomorrow" | "next_week", now: Date, s: ReminderSettings): Date {
+export type SnoozePreset = "1h" | "evening" | "tomorrow" | "weekend" | "next_week";
+
+export function snoozeUntil(preset: SnoozePreset, now: Date, s: ReminderSettings): Date {
   const today = civilOf(now, s.tz);
   switch (preset) {
     case "1h":
@@ -147,6 +149,11 @@ export function snoozeUntil(preset: "1h" | "evening" | "tomorrow" | "next_week",
     }
     case "tomorrow":
       return localTimeOn(addDays(today, 1), s.startHour, s.tz);
+    case "weekend": {
+      // The coming Saturday morning; on a Saturday or Sunday, the next one.
+      const wd = weekdayOf(today);
+      return localTimeOn(addDays(today, ((6 - wd + 7) % 7) || 7), s.startHour, s.tz);
+    }
     case "next_week": {
       // Next Monday (a week from today if today is Monday).
       const wd = weekdayOf(today);
