@@ -11,7 +11,7 @@ import { Back, Empty, PersonInput, SectionH, Sheet, peopleChanged } from "./ui";
 
 interface Summary {
   groups: { id: string; label: string; icon: string; categories: { subtype: string; open: number; total: number }[] }[];
-  dates: { fact_id: string; key: string; label: string; who: string | null; date: string; days: number; age: number | null }[];
+  dates: { fact_id: string; key: string; label: string; who: string | null; person_id: string | null; date: string; days: number; age: number | null }[];
   balances: { person_id: string | null; name: string; cur: string; minor: number; count: number }[];
   study: { current: number; best: number; todayDone: boolean; weekMinutes: number; daysSinceLast: number | null };
   things: number;
@@ -50,14 +50,14 @@ export function LifeHome() {
           {s.dates.map((d) => {
             const [, m, day] = d.date.split("-").map(Number);
             return (
-              <div key={d.fact_id + d.date} className={d.days <= 14 ? "datecard soon" : "datecard"}>
+              <a key={d.fact_id + d.date} className={d.days <= 14 ? "datecard soon" : "datecard"} href={d.person_id ? `#/person/${d.person_id}` : undefined}>
                 <div className="m">{MON[m - 1]}</div>
                 <div className="d">{day}</div>
                 <div className="w">{d.who ? `${d.who}` : d.label}</div>
                 <div className="n">
                   {d.key === "birthday" ? (d.age ? `turns ${d.age}` : "birthday") : d.label.toLowerCase()} · {d.days === 0 ? "today" : `${d.days}d`}
                 </div>
-              </div>
+              </a>
             );
           })}
         </div>
@@ -78,58 +78,115 @@ export function LifeHome() {
         </a>
       </div>
 
-      {s.groups.map((g) => (
-        <section key={g.id} className={`group g-${g.id}`}>
-          <div className="group-h">
-            <span className="badge-icon tint-bg">
-              <Icon name={g.icon} size={19} />
-            </span>
-            {g.label}
-          </div>
-          <div className="tiles">
-            {g.categories.map((c) => {
-              const cat = category(c.subtype)!;
-              return (
-                <a key={c.subtype} className="tile" href={`#/life/${c.subtype}`}>
-                  <span className="tint">
-                    <Icon name={cat.icon} />
-                  </span>
-                  <span className="name">{cat.plural}</span>
-                  <span className="num">{c.total ? (cat.initialStatus === "done" ? `${c.total} logged` : `${c.open} open`) : "Empty"}</span>
-                </a>
-              );
-            })}
-            {g.id === "home" && (
-              <a className="tile" href="#/things">
-                <span className="tint">
-                  <Icon name="box" />
-                </span>
-                <span className="name">Things you own</span>
-                <span className="num">{s.things || "Empty"}</span>
-              </a>
-            )}
-            {g.id === "work" && (
-              <a className="tile" href="#/review">
-                <span className="tint">
-                  <Icon name="calendar" />
-                </span>
-                <span className="name">Weekly review</span>
-                <span className="num">Done, slipped, next</span>
-              </a>
-            )}
-            {g.id === "work" && (
-              <a className="tile" href="#/digest">
-                <span className="tint">
-                  <Icon name="inbox" />
-                </span>
-                <span className="name">Weekly ideas digest</span>
-                <span className="num">This week</span>
-              </a>
-            )}
-          </div>
-        </section>
-      ))}
+      {/* Areas you use, grouped; the rest folded under "More areas" so an empty app isn't a wall of "Empty". */}
+      {s.groups.map((g) => {
+        const used = g.categories.filter((c) => c.total > 0);
+        const extra = (g.id === "home" && s.things > 0) || g.id === "work";
+        if (!used.length && !(g.id === "home" && s.things > 0)) return null;
+        return (
+          <section key={g.id} className={`group g-${g.id}`}>
+            <div className="group-h">
+              <span className="badge-icon tint-bg">
+                <Icon name={g.icon} size={19} />
+              </span>
+              {g.label}
+            </div>
+            <div className="tiles">
+              {used.map((c) => (
+                <AreaTile key={c.subtype} subtype={c.subtype} open={c.open} total={c.total} />
+              ))}
+              {extra && g.id === "home" && s.things > 0 && <ThingsTile n={s.things} />}
+              {extra && g.id === "work" && used.length > 0 && <WorkTiles />}
+            </div>
+          </section>
+        );
+      })}
+      <MoreAreas groups={s.groups} things={s.things} />
     </>
+  );
+}
+
+function AreaTile({ subtype, open, total }: { subtype: string; open: number; total: number }) {
+  const cat = category(subtype)!;
+  return (
+    <a className="tile" href={`#/life/${subtype}`}>
+      <span className="tint">
+        <Icon name={cat.icon} />
+      </span>
+      <span className="name">{cat.plural}</span>
+      <span className="num">{total ? (cat.initialStatus === "done" ? `${total} logged` : `${open} open`) : "Start"}</span>
+    </a>
+  );
+}
+
+function ThingsTile({ n }: { n: number }) {
+  return (
+    <a className="tile" href="#/things">
+      <span className="tint">
+        <Icon name="box" />
+      </span>
+      <span className="name">Things you own</span>
+      <span className="num">{n || "Start"}</span>
+    </a>
+  );
+}
+
+function WorkTiles() {
+  return (
+    <>
+      <a className="tile" href="#/review">
+        <span className="tint">
+          <Icon name="calendar" />
+        </span>
+        <span className="name">Weekly review</span>
+        <span className="num">Done, slipped, next</span>
+      </a>
+      <a className="tile" href="#/digest">
+        <span className="tint">
+          <Icon name="inbox" />
+        </span>
+        <span className="name">Weekly ideas digest</span>
+        <span className="num">This week</span>
+      </a>
+    </>
+  );
+}
+
+/** Every area not used yet, one tap away: open when nothing is used, folded once something is. */
+function MoreAreas({ groups, things }: { groups: Summary["groups"]; things: number }) {
+  const unused = groups.map((g) => ({ ...g, categories: g.categories.filter((c) => c.total === 0) })).filter((g) => g.categories.length || (g.id === "home" && !things));
+  const anyUsed = groups.some((g) => g.categories.some((c) => c.total > 0)) || things > 0;
+  const workUsed = groups.some((g) => g.id === "work" && g.categories.some((c) => c.total > 0));
+  if (!unused.length) return null;
+  const body = unused.map((g) => (
+    <section key={g.id} className={`group g-${g.id}`}>
+      <div className="group-h">
+        <span className="badge-icon tint-bg">
+          <Icon name={g.icon} size={19} />
+        </span>
+        {g.label}
+      </div>
+      <div className="tiles">
+        {g.categories.map((c) => (
+          <AreaTile key={c.subtype} subtype={c.subtype} open={0} total={0} />
+        ))}
+        {g.id === "home" && !things && <ThingsTile n={0} />}
+        {g.id === "work" && !workUsed && <WorkTiles />}
+      </div>
+    </section>
+  ));
+  if (!anyUsed)
+    return (
+      <>
+        <p className="muted small">Pick what you'd like help with. Each area fills up as you tell Muninn things.</p>
+        {body}
+      </>
+    );
+  return (
+    <details className="advanced">
+      <summary>More areas Muninn can help with</summary>
+      {body}
+    </details>
   );
 }
 

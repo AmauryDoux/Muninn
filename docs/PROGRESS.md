@@ -1,5 +1,15 @@
 # Progress and decisions
 
+## 2026-12-14: a calmer Today, a page per person, and a first-run guide
+
+- **Asked by the user:** build everything in the feature and usability review (third part).
+- **Today, calmer.** One notice at a time (time zone first, then the passkey nudge, then notifications) instead of a stack. The top suggestion shows in full and the rest wait behind "N more suggestions". Anytime tasks show 5 with "Show all N".
+- **A page per person** (`#/person/<id>`, `GET /api/people/<id>/overview`): their next date with a countdown ("Birthday in 5 days, turns 11", with a nudge about gift ideas when it is within 30 days), other dates, what you owe each other, what's open with them, gift ideas, what you know about them (edit and add), and what was done recently. Edit and Forget are in a sheet. The route needs the fresh check, like Memory, because it returns facts. Search, Memory and the date cards on Life open it.
+- **Life shows what you use.** Areas with something in them come first; the others are folded under "More areas Muninn can help with" (shown open when nothing is used yet, so a new user picks from them).
+- **First-run guide** on Today until there are 2 people and 3 open items, or it is dismissed: add the people who matter with a birthday (which becomes the usual birthday reminders), tap an example sentence to try, then calendar and areas. The empty chat shows the same tappable examples.
+- **Swipe on a row**: right to finish, left for the snooze options. Only a clearly sideways drag counts, so scrolling still works; the row tints past the threshold to show what letting go will do.
+- **Cost:** none.
+
 ## 2026-12-14: lists and steps
 
 - **Asked by the user:** build everything in the feature and usability review (second part: lists and subtasks).
