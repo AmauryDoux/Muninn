@@ -65,6 +65,9 @@ export class Repo {
     public tz = "UTC",
   ) {}
 
+  /** Set for a household member's request: only what is shared with the household is visible (see core/household.ts). */
+  memberId: string | null = null;
+
   get db() {
     return this.env.DB;
   }

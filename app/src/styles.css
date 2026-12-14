@@ -640,5 +640,10 @@ form.add-entry .full { flex-basis: 100%; margin: 0; }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation-duration: 0.01ms !important; animation-iteration-count: 1 !important; transition-duration: 0.01ms !important; scroll-behavior: auto !important; }
 }
+
+/* Household */
+.checkline { display: flex; gap: 8px; align-items: center; margin: 10px 0; }
+.member-app { padding: calc(env(safe-area-inset-top) + 12px) 16px calc(env(safe-area-inset-bottom) + 24px); max-width: 640px; margin: 0 auto; }
+
 .card.action.draft textarea { width: 100%; font: inherit; resize: vertical; }
 a.btn { text-decoration: none; display: inline-flex; align-items: center; justify-content: center; }

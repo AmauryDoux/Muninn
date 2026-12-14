@@ -2,7 +2,7 @@
 // DATA_KEY. Restoring needs nothing but the file and DATA_KEY: `node scripts/restore.mjs` turns it into SQL for
 // `wrangler d1 execute`. Unlike the JSON export (decrypted, for you to read), this brings back sign-in too.
 
-/** In foreign-key order. Left out: sessions and login attempts (short-lived), push devices (re-subscribe after a
+/** In foreign-key order. Left out: sessions, login attempts and invite links (short-lived), push devices (re-subscribe after a
  * restore), search vectors (rebuilt by the cron from the notes) and Google events (fetched again). File bytes stay
  * in R2 under files/. */
 export const SNAPSHOT_TABLES = [
@@ -19,6 +19,7 @@ export const SNAPSHOT_TABLES = [
   "tips",
   "events",
   "passkeys",
+  "members",
   "api_tokens",
   "files",
   "google_accounts",
