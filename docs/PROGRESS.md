@@ -10,6 +10,14 @@
 - **Storage** (migration 0013, additive): `members`, `invites`, `sessions.member_id`, `lists.shared`. Members are in the weekly backup (like passkeys); invites and sessions are not.
 - **Cost:** none.
 
+## 2026-12-14: habits, subscriptions, and texts and emails drafted for you
+
+- **Asked by the user:** build everything in the feature and usability review (fifth part).
+- **Habits** (Health). A habit has a weekly goal (1 to 7 times) and comes back every day after it is ticked. The Habits screen shows "2 of 3 this week · 4 weeks in a row"; Life shows how many are on track. Progress counts distinct days from `done` events (an undone tick is renamed `done_undone`, so it drops out). Pure logic in `worker/core/habits.ts`.
+- **Subscriptions & bills** (Money): price, every month/year/week, next renewal, where to cancel. A reminder comes 3 days before each renewal (1 for weekly) while it is kept; Life shows the monthly total per currency.
+- Both categories are **form-only for now** (`parsed: false`): the note parser's schema has an unpublished size limit, so they join it only after `npm run check:ai` has passed with them. Recall can still ask for them.
+- **Drafted texts and emails.** New chat tool `draft_message`: "text Emma happy birthday" shows a card with the words (editable), Copy, and Open in Messages or Mail with the person's saved phone or email filled in. Muninn never sends anything itself, and drafting is not a write (no Undo needed, nothing saved).
+
 ## 2026-12-14: a calmer Today, a page per person, and a first-run guide
 
 - **Asked by the user:** build everything in the feature and usability review (third part).
