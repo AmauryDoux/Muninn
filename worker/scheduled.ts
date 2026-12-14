@@ -62,13 +62,15 @@ export async function runScheduled(env: Env, now = new Date()): Promise<void> {
   // Each planner run also rewords new tips and tips whose facts changed (one small call, only when there are any).
   const due = await planDue(repo, now, rs.tz).catch(() => false as const);
   if (due) await job("tips", () => refreshTips(repo, now, rs.tz, true, due === "first" ? true : "again"));
-  if (p.weekday === 0 && at(18)) await job("review", () => weeklyReviewPush(repo, rs, now));
+  // Each kind of message has its own switch (Settings, Notifications); all default to on.
+  const on = async (k: string) => (await getSetting(env.DB, k).catch(() => null)) !== "0";
+  if (p.weekday === 0 && at(18) && (await on("review_push"))) await job("review", () => weeklyReviewPush(repo, rs, now));
   // Muninn talks first: a morning message, an evening check-in, a question after appointments.
   if (await talkEnabled(repo).catch(() => false)) {
     const talkPush = talkPusher(repo, rs, now);
-    await job("talk-morning", () => morningTalk(repo, rs, now, googleEvents(repo)));
-    await job("talk-evening", () => eveningTalk(repo, rs, now, talkPush, googleEvents(repo)));
-    await job("talk-follow-up", () => followUpTalk(repo, rs, now, talkPush));
+    if (await on("talk_morning_on")) await job("talk-morning", () => morningTalk(repo, rs, now, googleEvents(repo)));
+    if (await on("talk_evening_on")) await job("talk-evening", () => eveningTalk(repo, rs, now, talkPush, googleEvents(repo)));
+    if (await on("talk_followup_on")) await job("talk-follow-up", () => followUpTalk(repo, rs, now, talkPush));
   }
   if (p.minute < 5) await housekeeping(env, now);
   if (p.minute < 5) await job("google-states", () => purgeGoogleStates(env.DB, repo.cipher, now));

@@ -4,6 +4,7 @@ import { api } from "./api";
 import { setBadge } from "./badge";
 import { ago } from "./fmt";
 import { Back, Empty } from "./ui";
+import { whyFor } from "./inboxroute";
 
 export interface InboxEntry {
   id: string;
@@ -51,7 +52,10 @@ export function InboxScreen({ onBack, onOpen, onSeen }: { onBack: () => void; on
                 <span className="inbox-text">
                   <span className="inbox-title">{n.title}</span>
                   {n.body && <span className="inbox-body">{n.body}</span>}
-                  <span className="muted tiny">{ago(n.at)}</span>
+                  <span className="muted tiny">
+                    {ago(n.at)} · {whyFor(n.tag).why}
+                    {whyFor(n.tag).setting ? ` ${whyFor(n.tag).setting}` : ""}
+                  </span>
                 </span>
               </button>
             </li>

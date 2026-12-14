@@ -13,6 +13,25 @@ export function haptic() {
   }
 }
 
+/**
+ * For something that isn't a button but acts like one (a value you tap to edit): reachable by keyboard and screen
+ * readers, and Enter or Space works like a tap.
+ */
+export function tappable(onTap: () => void, label?: string) {
+  return {
+    role: "button" as const,
+    tabIndex: 0,
+    "aria-label": label,
+    onClick: onTap,
+    onKeyDown: (e: React.KeyboardEvent) => {
+      if (e.key === "Enter" || e.key === " ") {
+        e.preventDefault();
+        onTap();
+      }
+    },
+  };
+}
+
 export function Sheet({ title, onClose, children }: { title?: string; onClose: () => void; children: ReactNode }) {
   useEffect(() => {
     const k = (e: KeyboardEvent) => e.key === "Escape" && onClose();
@@ -27,9 +46,12 @@ export function Sheet({ title, onClose, children }: { title?: string; onClose: (
   // card, clipped it, and left its backdrop blocking every tap on the screen.
   return createPortal(
     <>
-      <div className="sheet-backdrop" onClick={onClose} />
+      <div className="sheet-backdrop" onClick={onClose} aria-hidden="true" />
       <div className="sheet" role="dialog" aria-modal="true" aria-label={title}>
         <div className="grabber" />
+        <button type="button" className="iconbtn sheet-close" aria-label="Close" onClick={onClose}>
+          <Icon name="x" size={18} />
+        </button>
         {title && <h3>{title}</h3>}
         {children}
       </div>

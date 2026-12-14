@@ -1,5 +1,14 @@
 # Progress and decisions
 
+## 2026-12-14: a switch for each kind of message, why each was sent, and an accessibility pass
+
+- **Asked by the user:** build everything in the feature and usability review (fourth part).
+- **One switch per kind of message.** "Muninn writes first" now opens three switches of its own: the morning plan, the evening check-in and "How did it go?" after appointments. The Sunday weekly review (already sent at 6 PM) gets a switch too. Settings `talk_morning_on`, `talk_evening_on`, `talk_followup_on` and `review_push`, all on by default, so nothing changes until the user turns one off. The cron checks each before running that job. (Quiet hours, the daily limit, the daily suggestion and the calendar heads-up already had their own settings.)
+- **Why was this sent?** Each entry in What's new says why in a few words and where to turn it down ("Evening check-in on what's still open from today. Turn off in Settings, Muninn writes first."), from the notification's tag (`whyFor` in `inboxroute.ts`).
+- **Accessibility.** The item screen's tap-to-edit values are buttons for screen readers and keyboards (Enter or Space), with labels; sheets have a Close button; a focus ring shows for keyboard and Switch Control users (`:focus-visible`, never on touch); animations and transitions stop when the phone asks for reduced motion.
+- **Not in this change:** a units and clock setting builds on `worker/core/units.ts` from the open audit PR, so it follows once that is merged.
+- **Cost:** none.
+
 ## 2026-12-14: a calmer Today, a page per person, and a first-run guide
 
 - **Asked by the user:** build everything in the feature and usability review (third part).
