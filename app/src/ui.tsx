@@ -3,6 +3,7 @@ import { useEffect, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import type { Person } from "./api";
 import { Icon } from "./icons";
+import { lockScroll } from "./shell";
 
 /** A light tap where supported (Android). iOS web apps have no vibration API; the press animation stands in. */
 export function haptic() {
@@ -17,10 +18,10 @@ export function Sheet({ title, onClose, children }: { title?: string; onClose: (
   useEffect(() => {
     const k = (e: KeyboardEvent) => e.key === "Escape" && onClose();
     addEventListener("keydown", k);
-    document.body.style.overflow = "hidden";
+    const unlock = lockScroll();
     return () => {
       removeEventListener("keydown", k);
-      document.body.style.overflow = "";
+      unlock();
     };
   }, [onClose]);
   // Rendered into <body>: inside a list card, a transformed, overflow-hidden ancestor trapped the "fixed" sheet in the

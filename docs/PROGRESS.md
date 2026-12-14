@@ -31,6 +31,7 @@
 - **Voice in the phone's language** instead of always US English.
 - **Cost:** none. Search uses no model; the meaning part is one Workers AI embedding (free tier) per pause in typing.
 
+
 ## 2026-12-11: full audit, and the fixes
 
 - **Asked by the user:** a pass on the whole app for bugs, then fix them. Reviewed `main` at 0e5d1f6 (527 tests, lint, typecheck and build green before). Everything below has a test unless it says otherwise.
@@ -49,6 +50,15 @@
 - **Docs:** the password comment said 12+ characters (the rule is 8+, mixed); ARCHITECTURE said pushes carry no item text (they do by default, end-to-end encrypted, with a switch).
 - **Left as they are, on purpose:** seasonal rules of thumb in Celsius thresholds (winter tires at 7°C) are a product choice; receipt photos still need the R2 bucket; the reply to a resent message is found by order, not by a link to its message (fine for one user). Still open from the 2026-12-04 audit: single user, App Store requirements.
 - **Cost:** none. No new model calls; two fixes remove wasted ones (the duplicate parse, the repeated summary).
+## 2026-12-10: feels like an app, not a web page
+
+- **Asked by the user:** no zooming and no moving the page around like a web page does; it needs to feel like an app.
+- **No zoom:** the viewport forbids it (`maximum-scale=1, user-scalable=no`), `touch-action: pan-x pan-y` on the page turns off pinch and double-tap zoom, and since some iOS versions ignore `user-scalable=no`, `appfeel.ts` also cancels WebKit's pinch gestures and two-finger moves. Every text field stays at 16px or more, so iOS never zooms in on focus (a test checks it).
+- **The page never moves:** the document no longer scrolls. Only `.scroller` (everything between the top bar and the tab bar) does, with its own iOS bounce at the ends, and nothing can slide sideways. The top bar is part of the frame now instead of sticky; the large title still scrolls away with the content, as on iOS. The window going back to 0 after the keyboard closes keeps the tab bar on the bottom.
+- **Navigation like a native stack:** a screen you open starts at the top; going back lands where you were; each tab keeps its place; tapping the tab you are on scrolls it to the top.
+- **No web gestures on the interface:** long-press no longer selects labels and buttons or pops up link previews. Text you would copy (fields, chat replies, notes, codes) is still selectable. Open sheets hold the screen behind them still (a counted lock, so nested sheets release in order). The chat scrolls its own panel to the newest message instead of `scrollIntoView`, which could shift the frame behind it.
+- **Still zoomable on purpose:** a photo or receipt opens in its own viewer (unchanged), where pinch works.
+- **Cost:** none.
 
 ## 2026-12-08: move anything to any day by saying it
 

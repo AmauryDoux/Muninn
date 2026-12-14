@@ -3,8 +3,10 @@ import { createRoot } from "react-dom/client";
 import { App } from "./App";
 import "./styles.css";
 import { keepUpdated } from "./update";
+import { appFeel } from "./shell";
 
 keepUpdated();
+appFeel();
 
 /**
  * A screen that fails to draw must not leave a blank page: an installed app has no reload button, so the only way
