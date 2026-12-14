@@ -27,7 +27,7 @@ import { googleEvents } from "./google";
 import { currentTips } from "./advice";
 import { civilToIso } from "./core/time";
 import { getSetting, setSetting } from "./lib/settings";
-import { clockText, styleFor } from "./core/units";
+import { clockText, styleOf } from "./core/units";
 import { eveningTalk, followUpTalk, morningTalk, talkEnabled, type TalkPush } from "./talk";
 
 export async function runScheduled(env: Env, now = new Date()): Promise<void> {
@@ -359,7 +359,7 @@ interface BriefExtras {
 }
 
 /** A start time as the user reads clocks: "3:00 PM" or "15:00" (see core/units.ts). */
-const clockOf = async (repo: Repo, iso: string, tz: string) => clockText(new Date(iso), tz, styleFor(await getSetting(repo.db, "currency")).h12);
+const clockOf = async (repo: Repo, iso: string, tz: string) => clockText(new Date(iso), tz, styleOf(await getSettingsMap(repo.db)).h12);
 
 /** Today's calendar events and the important dates coming up, for the brief. Never throws: the brief goes out regardless. */
 async function briefExtras(repo: Repo, now: Date, tz: string): Promise<BriefExtras> {

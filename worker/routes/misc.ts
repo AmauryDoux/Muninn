@@ -7,7 +7,7 @@ import { addDays, civilOf, civilToIso, inQuietHours, isValidTimeZone, startOfLoc
 import { HttpError, json, readJson, str } from "../lib/http";
 import { USER_SETTING_KEYS, getSettingsMap, setSetting } from "../lib/settings";
 import { ulid } from "../lib/ulid";
-import { clockText, styleFor } from "../core/units";
+import { clockText, styleOf } from "../core/units";
 import { toB64url } from "../lib/b64";
 import { readCookie, requireFresh, type Session } from "../auth";
 import { keepsNotice, recordNotice, unreadCount } from "../inbox";
@@ -222,6 +222,8 @@ export async function getSettings(repo: Repo): Promise<Response> {
     nudge_time: DEFAULT_NUDGE_SETTINGS.nudgeTime,
     event_lead_min: String(DEFAULT_NUDGE_SETTINGS.eventLeadMin),
     talk_first: "1",
+    temp_unit: "auto",
+    clock: "auto",
   };
   for (const k of USER_SETTING_KEYS) out[k] = m.get(k) ?? defaults[k] ?? null;
   return json({ settings: out, vapid_public_key: repo.env.VAPID_PUBLIC_KEY || null, vectorize: !!repo.env.VECTORIZE });
@@ -260,6 +262,8 @@ export async function putSettings(repo: Repo, req: Request, session?: Session): 
       if (!/^\d+(\.\d{1,2})?$/.test(s) || n < 0.1 || n > 100) throw new HttpError(400, "bad_ai_budget_usd", "Use an amount from 0.10 to 100.");
     } else if (k === "holidays") {
       if (s !== "all" && s !== "federal" && s !== "off") throw new HttpError(400, "bad_holidays");
+    } else if (k === "temp_unit" || k === "clock") {
+      if (!(k === "temp_unit" ? ["auto", "F", "C"] : ["auto", "12", "24"]).includes(s)) throw new HttpError(400, `bad_${k}`);
     } else if (k === "event_lead_min") {
       if (!(EVENT_LEADS as readonly number[]).includes(Number(s)) || !/^\d+$/.test(s)) throw new HttpError(400, "bad_event_lead_min");
     } else if (k === "tips_enabled" || k === "tips_ai" || k === "push_titles" || k === "tz_follow" || k === "tips_push" || k === "talk_first") {
@@ -319,7 +323,7 @@ export async function getBrief(repo: Repo, rs: ReminderSettings, events?: EventS
     .first<{ n: number }>();
   const evs = (day?.today ?? []).flatMap((e) => (e.kind === "event" ? [e] : []));
   const timed = evs.filter((e) => !e.all_day && e.at).map((e) => e.at!).sort();
-  const { h12 } = styleFor((await getSettingsMap(repo.db)).get("currency"));
+  const { h12 } = styleOf(await getSettingsMap(repo.db));
   const hm = (iso: string) => clockText(new Date(iso), rs.tz, h12);
   const extras: BriefExtras = {
     dates: (day?.today ?? []).flatMap((e) => (e.kind === "date" ? [e.title] : [])),

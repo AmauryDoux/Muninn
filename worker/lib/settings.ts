@@ -40,6 +40,8 @@ export const USER_SETTING_KEYS = [
   "nudge_time",
   "event_lead_min",
   "talk_first",
+  "temp_unit",
+  "clock",
 ] as const;
 
 export function reminderSettings(m: Map<string, string>): ReminderSettings {

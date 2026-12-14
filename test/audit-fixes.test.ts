@@ -23,6 +23,11 @@ describe("units and clock style", () => {
     expect(styleFor("usd")).toEqual({ fahrenheit: true, h12: true });
     expect(styleFor("EUR")).toEqual({ fahrenheit: false, h12: false });
   });
+  it("lets the user's choice win, each on its own", () => {
+    expect(styleFor("USD", "C", "auto")).toEqual({ fahrenheit: false, h12: true });
+    expect(styleFor("EUR", null, "12")).toEqual({ fahrenheit: false, h12: true });
+    expect(styleFor("EUR", "F", "24")).toEqual({ fahrenheit: true, h12: false });
+  });
   it("writes temperatures in the user's unit", () => {
     expect(degrees(3, true)).toBe("37°F");
     expect(degrees(3, false)).toBe("3°C");

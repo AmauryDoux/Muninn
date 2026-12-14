@@ -1,5 +1,12 @@
 # Progress and decisions
 
+## 2026-12-14: choose °F or °C and 12 or 24 hour times
+
+- **Asked by the user:** build everything in the feature and usability review (last part).
+- Settings → Suggestions and life has **Temperatures** (Auto, °F, °C) and **Times in messages** (Auto, 3:00 PM, 15:00). Auto keeps the old rule: US style with USD, metric and 24h otherwise. Each choice stands on its own.
+- New settings `temp_unit` and `clock`; `styleOf(settings)` in `worker/core/units.ts` is now the one place the morning plan, check-ins, notifications, suggestions and the chat read them.
+- **Cost:** none.
+
 ## 2026-12-14: a calmer Today, a page per person, and a first-run guide
 
 - **Asked by the user:** build everything in the feature and usability review (third part).
