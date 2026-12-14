@@ -37,8 +37,8 @@ import {
 } from "./core/chat";
 import { addDays, civilOf, civilToIso, localParts, parseCivil, resolveTimeRef, startOfLocalDay } from "./core/time";
 import { addFactSmart } from "./engine";
-import { getSetting, setSetting } from "./lib/settings";
-import { degreeRange, styleFor } from "./core/units";
+import { getSetting, getSettingsMap, setSetting } from "./lib/settings";
+import { degreeRange, styleOf } from "./core/units";
 import type { ReminderSettings } from "./core/reminders";
 import { HttpError, json, readJson, str } from "./lib/http";
 import { logModelError, logUsage } from "./lib/usage";
@@ -488,7 +488,7 @@ async function planDayTool(st: TurnState, input: Record<string, unknown>): Promi
   const date = planDate(asString(input.date, 10), st.now, st.rs.tz);
   if (!date) return fail(`date must be YYYY-MM-DD, from today up to ${PLAN_DAYS_AHEAD} days ahead.`);
   const plan = await buildPlan(st.repo, date, st.now, st.rs, st.events);
-  const { fahrenheit } = styleFor(await getSetting(st.repo.db, "currency"));
+  const { fahrenheit } = styleOf(await getSettingsMap(st.repo.db));
   const blocks = plan.blocks.map((b) => {
     const at = `${hhmm(b.start)}-${hhmm(b.end)}`;
     switch (b.kind) {

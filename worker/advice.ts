@@ -15,8 +15,8 @@ import { computePatterns } from "./core/patterns";
 import { parseOpenMeteo, weatherSignals, type DayForecast } from "./core/seasonal";
 import { generateTips, rewordIsFaithful, selectTips, type Because, type RuleFeedback, type Step, type Tip, type TipInput, type TipItem } from "./core/tips";
 import { addDays, civilOf, civilToIso, localParts, startOfLocalDay } from "./core/time";
-import { getSetting, setSetting } from "./lib/settings";
-import { styleFor } from "./core/units";
+import { getSetting, getSettingsMap, setSetting } from "./lib/settings";
+import { styleOf } from "./core/units";
 import { dataFingerprint } from "./lib/datarev";
 import { ulid } from "./lib/ulid";
 import type { ItemRow, Repo } from "./repo";
@@ -97,7 +97,7 @@ async function tipInput(repo: Repo, now: Date, tz: string): Promise<TipInput> {
     snoozeCounts: new Map(snoozes.map((s) => [s.item_id, s.n])),
     patterns,
     weather: await cachedWeather(repo),
-    fahrenheit: styleFor(await getSetting(repo.db, "currency")).fahrenheit,
+    fahrenheit: styleOf(await getSettingsMap(repo.db)).fahrenheit,
     holidays,
     calendarOccasions: calOccasions,
     trips,

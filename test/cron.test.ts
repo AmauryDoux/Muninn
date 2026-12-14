@@ -2,7 +2,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Env } from "../worker/env";
 import { Cipher } from "../worker/lib/crypto";
-import { setSetting } from "../worker/lib/settings";
+import { getSetting, setSetting } from "../worker/lib/settings";
+import { putSettings } from "../worker/routes/misc";
 import { Repo } from "../worker/repo";
 import { addFactSmart } from "../worker/engine";
 import { createLifeItem } from "../worker/routes/life";
@@ -144,5 +145,26 @@ describe("push retry wait", () => {
     expect([1, 2, 3, 4, 5, 9].map(wait)).toEqual([5, 10, 20, 40, 60, 60]);
     expect(pushRetryAt([{ fail_count: 3, last_error_at: t }, { fail_count: 0, last_error_at: null }])).toBeNull();
     expect(pushRetryAt([])).toBeNull();
+  });
+});
+
+describe("each kind of message has its own switch", () => {
+  const put = (body: unknown) => putSettings(repo, new Request("https://m.test/api/settings", { method: "PUT", headers: { "Content-Type": "application/json", Origin: "https://m.test" }, body: JSON.stringify(body) }));
+
+  it("accepts on and off, nothing else", async () => {
+    await put({ talk_morning_on: "0", talk_evening_on: "1", talk_followup_on: "0", review_push: "0" });
+    expect(await getSetting(env.DB, "talk_morning_on")).toBe("0");
+    expect(await getSetting(env.DB, "review_push")).toBe("0");
+    await expect(put({ talk_evening_on: "maybe" })).rejects.toThrow();
+  });
+
+  it("skips the morning plan when it is off, and writes it when on", async () => {
+    // 9 AM in Chicago, after the default brief time.
+    await put({ talk_morning_on: "0" });
+    await runScheduled(env, new Date("2026-11-24T15:00:00Z"));
+    expect(await getSetting(env.DB, "talk_morning")).toBeNull();
+    await put({ talk_morning_on: "1" });
+    await runScheduled(env, new Date("2026-11-24T15:05:00Z"));
+    expect(await getSetting(env.DB, "talk_morning")).toBe("2026-11-24");
   });
 });

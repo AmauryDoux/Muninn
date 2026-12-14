@@ -9,12 +9,18 @@ export interface Style {
 }
 
 /**
- * US conventions when the user's currency is USD (the default), metric and 24h otherwise. The currency is the only
- * regional setting the server holds; the app itself formats with the phone's own locale.
+ * The user's choice in Settings ("temp_unit": F or C, "clock": 12 or 24); "auto" or unset follows the currency: US
+ * conventions for USD (the default), metric and 24h otherwise. The app itself formats with the phone's own locale
+ * unless the user chose.
  */
-export function styleFor(currency: string | null | undefined): Style {
+export function styleFor(currency: string | null | undefined, tempUnit?: string | null, clock?: string | null): Style {
   const us = (currency ?? "USD").toUpperCase() === "USD";
-  return { fahrenheit: us, h12: us };
+  return { fahrenheit: tempUnit === "F" ? true : tempUnit === "C" ? false : us, h12: clock === "12" ? true : clock === "24" ? false : us };
+}
+
+/** styleFor from a settings map. */
+export function styleOf(m: Map<string, string>): Style {
+  return styleFor(m.get("currency"), m.get("temp_unit"), m.get("clock"));
 }
 
 /** A Celsius reading in the user's unit, rounded: "37°F" or "3°C". */

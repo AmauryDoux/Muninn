@@ -191,6 +191,34 @@ export function Settings({ onSignedOut }: { onSignedOut: () => void }) {
           hint="A plan for the day in the chat each morning, a check-in at the evening hour on what's still open, and a question after appointments. The check-in and questions are pushed, within the daily limit."
           onToggle={() => setForm({ ...form, talk_first: form.talk_first === "0" ? "1" : "0" })}
         />
+        {form.talk_first !== "0" && (
+          <div className="subtoggles">
+            <Toggle
+              on={form.talk_morning_on !== "0"}
+              label="Morning plan"
+              hint="The day's plan in the chat at your morning brief time. No extra notification."
+              onToggle={() => setForm({ ...form, talk_morning_on: form.talk_morning_on === "0" ? "1" : "0" })}
+            />
+            <Toggle
+              on={form.talk_evening_on !== "0"}
+              label="Evening check-in"
+              hint="At your evening hour, what's still open from today. Sent as a notification."
+              onToggle={() => setForm({ ...form, talk_evening_on: form.talk_evening_on === "0" ? "1" : "0" })}
+            />
+            <Toggle
+              on={form.talk_followup_on !== "0"}
+              label="How did it go?"
+              hint="A short question after an appointment or event you saved, at most twice a day."
+              onToggle={() => setForm({ ...form, talk_followup_on: form.talk_followup_on === "0" ? "1" : "0" })}
+            />
+          </div>
+        )}
+        <Toggle
+          on={form.review_push !== "0"}
+          label="Sunday weekly review"
+          hint="Sunday at 6 PM: what got done, what slipped, and what's coming this week."
+          onToggle={() => setForm({ ...form, review_push: form.review_push === "0" ? "1" : "0" })}
+        />
         <Toggle
           on={form.tips_push !== "0"}
           label="Daily suggestion"
@@ -287,6 +315,8 @@ function LifeSettings({ settings, onMsg }: { settings: Record<string, string | n
     tips_enabled: settings.tips_enabled ?? "1",
     tips_ai: settings.tips_ai ?? "0",
     planner_ai: settings.planner_ai ?? "1",
+    temp_unit: settings.temp_unit ?? "auto",
+    clock: settings.clock ?? "auto",
   });
   async function save(patch: Partial<typeof v>) {
     const next = { ...v, ...patch };
@@ -324,6 +354,25 @@ function LifeSettings({ settings, onMsg }: { settings: Record<string, string | n
         </label>
         <button className="btn">Save</button>
       </form>
+      <div className="row">
+        <label className="field">
+          Temperatures
+          <select value={v.temp_unit} onChange={(e) => save({ temp_unit: e.target.value })}>
+            <option value="auto">Auto ({v.currency.toUpperCase() === "USD" ? "°F" : "°C"})</option>
+            <option value="F">°F</option>
+            <option value="C">°C</option>
+          </select>
+        </label>
+        <label className="field">
+          Times in messages
+          <select value={v.clock} onChange={(e) => save({ clock: e.target.value })}>
+            <option value="auto">Auto ({v.currency.toUpperCase() === "USD" ? "3:00 PM" : "15:00"})</option>
+            <option value="12">3:00 PM</option>
+            <option value="24">15:00</option>
+          </select>
+        </label>
+      </div>
+      <p className="muted tiny">Used in the morning plan, check-ins, notifications and the chat. Automatic follows your currency.</p>
       <hr />
       <p className="small">Weather cues for seasonal chores (winter tires, frost, heat).</p>
       <p className="muted tiny">Optional. Stored rounded to about 1 km. The forecast comes from Open-Meteo (free, no account), which sees that rounded location once a day.</p>

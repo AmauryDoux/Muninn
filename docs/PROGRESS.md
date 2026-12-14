@@ -1,5 +1,11 @@
 # Progress and decisions
 
+## 2026-12-14: choose °F or °C and 12 or 24 hour times
+
+- **Asked by the user:** build everything in the feature and usability review (last part).
+- Settings → Suggestions and life has **Temperatures** (Auto, °F, °C) and **Times in messages** (Auto, 3:00 PM, 15:00). Auto keeps the old rule: US style with USD, metric and 24h otherwise. Each choice stands on its own.
+- New settings `temp_unit` and `clock`; `styleOf(settings)` in `worker/core/units.ts` is now the one place the morning plan, check-ins, notifications, suggestions and the chat read them.
+
 ## 2026-12-14: households (merge plan, phase 1)
 
 - **Asked by the user:** merge Smart Household AI into Muninn (plan in docs/MERGE.md); first step, people at home.
@@ -17,6 +23,15 @@
 - **Subscriptions & bills** (Money): price, every month/year/week, next renewal, where to cancel. A reminder comes 3 days before each renewal (1 for weekly) while it is kept; Life shows the monthly total per currency.
 - Both categories are **form-only for now** (`parsed: false`): the note parser's schema has an unpublished size limit, so they join it only after `npm run check:ai` has passed with them. Recall can still ask for them.
 - **Drafted texts and emails.** New chat tool `draft_message`: "text Emma happy birthday" shows a card with the words (editable), Copy, and Open in Messages or Mail with the person's saved phone or email filled in. Muninn never sends anything itself, and drafting is not a write (no Undo needed, nothing saved).
+
+## 2026-12-14: a switch for each kind of message, why each was sent, and an accessibility pass
+
+- **Asked by the user:** build everything in the feature and usability review (fourth part).
+- **One switch per kind of message.** "Muninn writes first" now opens three switches of its own: the morning plan, the evening check-in and "How did it go?" after appointments. The Sunday weekly review (already sent at 6 PM) gets a switch too. Settings `talk_morning_on`, `talk_evening_on`, `talk_followup_on` and `review_push`, all on by default, so nothing changes until the user turns one off. The cron checks each before running that job. (Quiet hours, the daily limit, the daily suggestion and the calendar heads-up already had their own settings.)
+- **Why was this sent?** Each entry in What's new says why in a few words and where to turn it down ("Evening check-in on what's still open from today. Turn off in Settings, Muninn writes first."), from the notification's tag (`whyFor` in `inboxroute.ts`).
+- **Accessibility.** The item screen's tap-to-edit values are buttons for screen readers and keyboards (Enter or Space), with labels; sheets have a Close button; a focus ring shows for keyboard and Switch Control users (`:focus-visible`, never on touch); animations and transitions stop when the phone asks for reduced motion.
+- **Not in this change:** a units and clock setting builds on `worker/core/units.ts` from the audit PR, so it comes in its own change.
+- **Cost:** none.
 
 ## 2026-12-14: a calmer Today, a page per person, and a first-run guide
 

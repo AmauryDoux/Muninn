@@ -301,6 +301,20 @@ describe("push diagnostics", () => {
     const s = (await (await getSettings(repo)).json()) as { settings: Record<string, string> };
     expect(s.settings).toMatchObject({ event_lead_min: "30", nudge_time: "17:45", tips_push: "0", daily_cap: "5" });
   });
+
+  it("keeps a chosen temperature unit and clock, which win over the currency", async () => {
+    const put = (body: unknown) => putSettings(repo, req(body, "PUT"));
+    let s = (await (await getSettings(repo)).json()) as { settings: Record<string, string> };
+    expect(s.settings).toMatchObject({ temp_unit: "auto", clock: "auto" });
+    await expect(put({ temp_unit: "K" })).rejects.toThrow();
+    await expect(put({ clock: "13" })).rejects.toThrow();
+    await put({ temp_unit: "C", clock: "24" });
+    s = (await (await getSettings(repo)).json()) as { settings: Record<string, string> };
+    expect(s.settings).toMatchObject({ temp_unit: "C", clock: "24" });
+    const { styleOf } = await import("../worker/core/units");
+    const { getSettingsMap } = await import("../worker/lib/settings");
+    expect(styleOf(await getSettingsMap(env.DB))).toEqual({ fahrenheit: false, h12: false });
+  });
 });
 
 describe("notification switch: device cookie", () => {

@@ -6,7 +6,7 @@ import { errText } from "./auth";
 import { PersonPick, WhenEdit } from "./capture";
 import { ago, todayBounds, when } from "./fmt";
 import { Icon } from "./icons";
-import { Back, Empty, SectionH, Sheet, haptic, peopleChanged } from "./ui";
+import { Back, Empty, SectionH, Sheet, haptic, peopleChanged, tappable } from "./ui";
 import { offerUndo } from "./undo";
 import { Attachments } from "./files";
 import { Steps } from "./lists";
@@ -324,14 +324,14 @@ export function ItemDetail({ id, people, onBack }: { id: string; people: Person[
 
       <div className="card tight kv">
         <div className="k">When</div>
-        <div className="v tap" onClick={() => setEdit("when")}>
+        <div className="v tap" {...tappable(() => setEdit("when"), "Change when")}>
           {when(item) ?? "—"}
           {item.recurrence_text ? ` · ${item.recurrence_text}` : ""}
         </div>
         {(c ? c.person : true) && (
           <>
             <div className="k">{c?.person ?? "For"}</div>
-            <div className="v tap" onClick={() => setEdit("for")}>
+            <div className="v tap" {...tappable(() => setEdit("for"), `Change ${c?.person ?? "for"}`)}>
               {item.for_person?.name ?? "—"}
             </div>
           </>
@@ -339,7 +339,7 @@ export function ItemDetail({ id, people, onBack }: { id: string; people: Person[
         {(!c || c.subtype === "follow_up" || item.requested_by) && (
           <>
             <div className="k">Asked by</div>
-            <div className="v tap" onClick={() => setEdit("by")}>
+            <div className="v tap" {...tappable(() => setEdit("by"), "Change who asked")}>
               {item.requested_by?.name ?? "—"}
             </div>
           </>
@@ -366,10 +366,10 @@ export function ItemDetail({ id, people, onBack }: { id: string; people: Person[
         <div className="k">Details</div>
         <div
           className="v tap prewrap"
-          onClick={() => {
+          {...tappable(() => {
             setDraft(item.details ?? "");
             setEdit("details");
-          }}
+          }, "Edit details")}
         >
           {item.details ?? "—"}
         </div>
