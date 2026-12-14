@@ -6,6 +6,7 @@ import { api, type Item, type Person } from "./api";
 import { errText } from "./auth";
 import { Icon } from "./icons";
 import { AttrsForm, ItemList } from "./items";
+import { ListCards, type ListSummary } from "./lists";
 import { Back, Empty, PersonInput, SectionH, Sheet, peopleChanged } from "./ui";
 
 interface Summary {
@@ -20,15 +21,29 @@ const MON = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct
 
 export function LifeHome() {
   const [s, setS] = useState<Summary | null>(null);
+  const [lists, setLists] = useState<ListSummary[]>([]);
   const [err, setErr] = useState("");
   useEffect(() => {
     api<Summary>("/api/life")
       .then(setS)
       .catch((e) => setErr(errText(e)));
+    api<{ lists: ListSummary[] }>("/api/lists")
+      .then((r) => setLists(r.lists))
+      .catch(() => {});
   }, []);
   if (!s) return <p className="muted center">{err || "Loading…"}</p>;
   return (
     <>
+      <SectionH
+        action={
+          <a className="btn ghost small" href="#/lists">
+            {lists.length ? "All lists" : "New list"}
+          </a>
+        }
+      >
+        Lists
+      </SectionH>
+      {lists.length ? <ListCards lists={lists.slice(0, 4)} /> : <p className="muted small">Groceries, packing, anything. Say "add eggs to the grocery list" or tap New list.</p>}
       <SectionH>Coming up</SectionH>
       {s.dates.length ? (
         <div className="dates">
@@ -225,9 +240,9 @@ function example(subtype: string): string {
       debt: "I lent Mike $40",
       warranty: "Bought the TV at Best Buy today for $499, 2-year warranty",
       follow_up: "Boss asked me to send the report Friday",
-      idea: "Idea: write up the AD lab as a blog post",
-      cert: "My OSCP expires June 2028, need 40 CPE",
-      study_session: "Did 90 minutes of HTB Active Directory labs",
+      idea: "Idea: start a family photo book",
+      cert: "My first aid certificate expires June 2028",
+      study_session: "Practiced Spanish for 30 minutes",
       medication: "Take vitamin D every morning at 8",
       appointment: "Dentist Tuesday at 3pm",
       vaccination: "Got my tetanus shot today",

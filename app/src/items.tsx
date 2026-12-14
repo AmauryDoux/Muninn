@@ -9,6 +9,7 @@ import { Icon } from "./icons";
 import { Back, Empty, SectionH, Sheet, haptic, peopleChanged } from "./ui";
 import { offerUndo } from "./undo";
 import { Attachments } from "./files";
+import { Steps } from "./lists";
 
 const LABELS: Record<Bucket, string> = { overdue: "Overdue", today: "Today", upcoming: "Coming up", anytime: "Anytime", snoozed: "Snoozed" };
 
@@ -22,13 +23,15 @@ export function iconFor(item: Pick<Item, "subtype" | "from_reminder" | "kind">):
 export function ItemRow({ item, onChange }: { item: Item; onChange: () => void }) {
   const [menu, setMenu] = useState(false);
   const [done, setDone] = useState(item.status !== "open");
-  async function act(action: string, preset?: string) {
+  const [picking, setPicking] = useState(false);
+  async function act(action: string, preset?: string, until?: string) {
     haptic();
     if (action === "done") setDone(true);
     if (action === "reopen") setDone(false);
     setMenu(false);
+    setPicking(false);
     try {
-      await api(`/api/items/${item.id}/act`, { body: { action, preset } });
+      await api(`/api/items/${item.id}/act`, { body: { action, preset, until } });
       offerUndo(item.id, action, onChange);
     } finally {
       onChange();
@@ -86,8 +89,14 @@ export function ItemRow({ item, onChange }: { item: Item; onChange: () => void }
             <button className="action" onClick={() => act("snooze", "tomorrow")}>
               <Icon name="today" /> Tomorrow morning
             </button>
+            <button className="action" onClick={() => act("snooze", "weekend")}>
+              <Icon name="calendar" /> This weekend
+            </button>
             <button className="action" onClick={() => act("snooze", "next_week")}>
               <Icon name="calendar" /> Next week
+            </button>
+            <button className="action" onClick={() => (setMenu(false), setPicking(true))}>
+              <Icon name="clock" /> Pick a date and time…
             </button>
             <button className="action danger" onClick={() => act("dismiss")}>
               <Icon name="x" /> Drop it
@@ -95,7 +104,43 @@ export function ItemRow({ item, onChange }: { item: Item; onChange: () => void }
           </div>
         </Sheet>
       )}
+      {picking && (
+        <Sheet title="Snooze until" onClose={() => setPicking(false)}>
+          <SnoozePicker onPick={(iso) => act("snooze", undefined, iso)} />
+        </Sheet>
+      )}
     </li>
+  );
+}
+
+/** A day and a time for a snooze. Defaults to tomorrow at 9; must be in the future. */
+export function SnoozePicker({ onPick }: { onPick: (iso: string) => void }) {
+  const t = new Date(Date.now() + 86_400_000);
+  const [day, setDay] = useState(`${t.getFullYear()}-${String(t.getMonth() + 1).padStart(2, "0")}-${String(t.getDate()).padStart(2, "0")}`);
+  const [time, setTime] = useState("09:00");
+  const [err, setErr] = useState("");
+  return (
+    <form
+      onSubmit={(e) => {
+        e.preventDefault();
+        const at = new Date(`${day}T${time || "09:00"}:00`);
+        if (Number.isNaN(at.getTime()) || at.getTime() <= Date.now()) return setErr("Pick a time in the future.");
+        onPick(at.toISOString());
+      }}
+    >
+      <div className="row">
+        <label className="field">
+          Day
+          <input type="date" value={day} onChange={(e) => setDay(e.target.value)} required />
+        </label>
+        <label className="field">
+          Time
+          <input type="time" value={time} onChange={(e) => setTime(e.target.value)} />
+        </label>
+      </div>
+      {err && <p className="error">{err}</p>}
+      <button className="btn primary block">Snooze</button>
+    </form>
   );
 }
 
@@ -190,27 +235,38 @@ export function ItemDetail({ id, people, onBack }: { id: string; people: Person[
             <Icon name={c.icon} size={20} />
           </span>
         )}
-        <span className="muted small">{c?.label ?? item.kind}</span>
+        <span className="muted small">{c?.label ?? ({ task: "Task", note: "Note", event: "Event", fact: "Fact" } as Record<string, string>)[item.kind] ?? "Item"}</span>
       </div>
       {edit === "title" ? (
         <form
+          className="edit"
           onSubmit={(e) => {
             e.preventDefault();
-            patch({ title: draft });
+            if (draft.trim()) patch({ title: draft.trim() });
           }}
         >
-          <input value={draft} onChange={(e) => setDraft(e.target.value)} autoFocus />
+          <input value={draft} onChange={(e) => setDraft(e.target.value)} autoFocus aria-label="Title" maxLength={200} />
+          <div className="row">
+            <button className="btn primary small">Save</button>
+            <button type="button" className="btn ghost small" onClick={() => setEdit("")}>
+              Cancel
+            </button>
+          </div>
         </form>
       ) : (
-        <h1
-          className="largetitle"
-          onClick={() => {
-            setDraft(item.title);
-            setEdit("title");
-          }}
-        >
-          {item.title}
-        </h1>
+        <div className="row title-row">
+          <h1 className="largetitle grow">{item.title}</h1>
+          <button
+            className="iconbtn"
+            aria-label="Rename"
+            onClick={() => {
+              setDraft(item.title);
+              setEdit("title");
+            }}
+          >
+            <Icon name="pencil" size={20} />
+          </button>
+        </div>
       )}
       {item.status_line && <p className={`tone-${item.status_line.tone}`}>{item.status_line.text}</p>}
 
@@ -319,6 +375,7 @@ export function ItemDetail({ id, people, onBack }: { id: string; people: Person[
           />
         </Sheet>
       )}
+      <Steps itemId={id} />
       <Attachments itemId={id} />
       {err && <p className="error">{err}</p>}
       <div className="stack">

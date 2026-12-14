@@ -3,6 +3,9 @@ import { useEffect, useState } from "react";
 import { api, type Person } from "./api";
 import { errText } from "./auth";
 import { ago } from "./fmt";
+import { Icon } from "./icons";
+import { Sheet } from "./ui";
+import { factLabel, patternText, sourceLabel } from "./knowtext";
 
 interface Fact {
   id: string;
@@ -26,7 +29,7 @@ interface Pattern {
 const RELATIONS = ["wife", "husband", "partner", "daughter", "son", "child", "mother", "father", "sister", "brother", "friend", "colleague", "boss", "neighbor", "other"];
 
 /** "What I know about you": every fact and pattern with its source and date, each editable or deletable. */
-export function Know({ onPeopleChanged }: { onPeopleChanged: () => void }) {
+export function Know({ onPeopleChanged, focus, onFocused }: { onPeopleChanged: () => void; focus?: string | null; onFocused?: () => void }) {
   const [data, setData] = useState<{ people: Person[]; facts: Fact[]; patterns: Pattern[] } | null>(null);
   const [err, setErr] = useState("");
   const load = () =>
@@ -37,6 +40,12 @@ export function Know({ onPeopleChanged }: { onPeopleChanged: () => void }) {
     load();
   }, []);
 
+  // Opened from search on a person: scroll to them once the list is there.
+  useEffect(() => {
+    if (!data || !focus) return;
+    document.getElementById(`person-${focus}`)?.scrollIntoView({ block: "start", behavior: "smooth" });
+    onFocused?.();
+  }, [data, focus, onFocused]);
   if (!data) return <p className="muted center">{err || "Loading…"}</p>;
   const factsFor = (type: string, id: string | null) => data.facts.filter((f) => f.subject_type === type && f.subject_id === id);
   const reload = () => {
@@ -59,20 +68,20 @@ export function Know({ onPeopleChanged }: { onPeopleChanged: () => void }) {
         ))}
       <AddPerson onAdded={reload} />
       <section className="card">
-        <h3>Patterns</h3>
+        <h3>Habits I noticed</h3>
         {data.patterns.length ? (
           <ul className="plain">
             {data.patterns.map((p) => (
               <li key={p.id}>
-                <strong>{p.key}</strong> {p.value_json} <span className="muted small">from {p.sample_size} data points, {ago(p.computed_at)}</span>{" "}
+                <span className={p.active ? "" : "muted"}>{patternText(p.key, p.value_json)}</span> <span className="muted small">Based on {p.sample_size} times, updated {ago(p.computed_at)}.</span>{" "}
                 <button className="btn ghost small" onClick={() => api(`/api/patterns/${p.id}`, { method: "PATCH", body: { active: !p.active } }).then(load)}>
-                  {p.active ? "Switch off" : "Switch on"}
+                  {p.active ? "Don't use this" : "Use this again"}
                 </button>
               </li>
             ))}
           </ul>
         ) : (
-          <p className="muted small">No patterns yet. They need a few weeks of use (v1.1).</p>
+          <p className="muted small">Nothing yet. After a few weeks I'll notice your habits here, like which day you usually run errands, and use them to time reminders.</p>
         )}
       </section>
     </div>
@@ -80,33 +89,74 @@ export function Know({ onPeopleChanged }: { onPeopleChanged: () => void }) {
 }
 
 function Facts({ facts, onChange }: { facts: Fact[]; onChange: () => void }) {
+  const [editing, setEditing] = useState<Fact | null>(null);
   if (!facts.length) return <p className="muted small">Nothing yet.</p>;
   return (
-    <ul className="plain facts">
-      {facts.map((f) => (
-        <li key={f.id}>
-          <span>
-            <strong>{f.key.replace(/_/g, " ")}</strong>: {/^(\d{4}|-)-\d{2}-\d{2}$/.test(f.value) ? formatAttr({ key: f.key, label: f.key, type: "date" }, f.value) : f.value}
-          </span>
-          <span className="muted small">
-            {f.source}, {ago(f.created_at)}
-          </span>
-          <button
-            className="btn ghost small"
-            onClick={async () => {
-              const v = prompt(`New value for ${f.key}`, f.value);
-              if (v != null && v.trim()) await api(`/api/facts/${f.id}`, { method: "PATCH", body: { value: v.trim() } });
+    <>
+      <ul className="plain facts">
+        {facts.map((f) => (
+          <li key={f.id}>
+            <span>
+              <strong>{factLabel(f.key)}</strong>: {/^(\d{4}|-)-\d{2}-\d{2}$/.test(f.value) ? formatAttr({ key: f.key, label: f.key, type: "date" }, f.value) : f.value}
+            </span>
+            <span className="muted small">
+              {sourceLabel(f.source)}, {ago(f.created_at)}
+            </span>
+            <button className="btn ghost small" onClick={() => setEditing(f)} aria-label={`Edit ${factLabel(f.key)}`}>
+              <Icon name="pencil" size={16} /> Edit
+            </button>
+          </li>
+        ))}
+      </ul>
+      {editing && <FactSheet fact={editing} onClose={() => setEditing(null)} onChange={onChange} />}
+    </>
+  );
+}
+
+/** Edit or delete one fact, in a sheet like the rest of the app. Delete asks first: it can't be undone. */
+function FactSheet({ fact, onClose, onChange }: { fact: Fact; onClose: () => void; onChange: () => void }) {
+  const [v, setV] = useState(fact.value);
+  const [err, setErr] = useState("");
+  const label = factLabel(fact.key);
+  return (
+    <Sheet title={label} onClose={onClose}>
+      <form
+        onSubmit={async (e) => {
+          e.preventDefault();
+          if (!v.trim()) return setErr("Type a value, or delete it.");
+          try {
+            await api(`/api/facts/${fact.id}`, { method: "PATCH", body: { value: v.trim() } });
+            onChange();
+            onClose();
+          } catch (x) {
+            setErr(errText(x));
+          }
+        }}
+      >
+        <label className="field">
+          {label}
+          <input value={v} onChange={(e) => setV(e.target.value)} autoFocus />
+        </label>
+        {err && <p className="error">{err}</p>}
+        <button className="btn primary block">Save</button>
+        <button
+          type="button"
+          className="btn ghost danger block"
+          onClick={async () => {
+            if (!confirm(`Forget "${label}"? This can't be undone.`)) return;
+            try {
+              await api(`/api/facts/${fact.id}`, { method: "DELETE" });
               onChange();
-            }}
-          >
-            Edit
-          </button>
-          <button className="btn ghost small danger" onClick={() => api(`/api/facts/${f.id}`, { method: "DELETE" }).then(onChange)}>
-            Delete
-          </button>
-        </li>
-      ))}
-    </ul>
+              onClose();
+            } catch (x) {
+              setErr(errText(x));
+            }
+          }}
+        >
+          <Icon name="trash" size={18} /> Forget this
+        </button>
+      </form>
+    </Sheet>
   );
 }
 
@@ -125,8 +175,8 @@ function AddFact({ subjectType, subjectId, onAdded }: { subjectType: "me" | "per
         onAdded();
       }}
     >
-      <input placeholder="e.g. shoe size" value={key} onChange={(e) => setKey(e.target.value)} />
-      <input placeholder="value" value={value} onChange={(e) => setValue(e.target.value)} />
+      <input placeholder="What (e.g. shoe size)" aria-label="What" value={key} onChange={(e) => setKey(e.target.value)} />
+      <input placeholder="Answer (e.g. 8)" aria-label="Answer" value={value} onChange={(e) => setValue(e.target.value)} />
       <button className="btn">Add</button>
     </form>
   );
@@ -139,7 +189,7 @@ function PersonCard({ person, facts, others, onChange }: { person: Person; facts
   const [aliases, setAliases] = useState(person.aliases.join(", "));
   const [relation, setRelation] = useState(person.relation);
   return (
-    <section className="card">
+    <section className="card" id={`person-${person.id}`}>
       {editing ? (
         <form
           onSubmit={async (e) => {
@@ -161,6 +211,9 @@ function PersonCard({ person, facts, others, onChange }: { person: Person; facts
           <input value={aliases} onChange={(e) => setAliases(e.target.value)} placeholder="aliases, comma separated" />
           <div className="row">
             <button className="btn primary">Save</button>
+            <button type="button" className="btn ghost" onClick={() => setEditing(false)}>
+              Cancel
+            </button>
             <button
               type="button"
               className="btn ghost small danger"
@@ -202,13 +255,18 @@ function PersonCard({ person, facts, others, onChange }: { person: Person; facts
           )}
         </form>
       ) : (
-        <h3 onClick={() => setEditing(true)}>
-          {person.name}
-          <span className="muted small">
-            {" · "}
-            {[person.relation, ...person.aliases.filter((a) => a.toLowerCase() !== person.relation.toLowerCase() && a.toLowerCase() !== person.name.toLowerCase())].join(", ")}
-          </span>
-        </h3>
+        <div className="row">
+          <h3 className="grow">
+            {person.name}
+            <span className="muted small">
+              {" · "}
+              {[person.relation, ...person.aliases.filter((a) => a.toLowerCase() !== person.relation.toLowerCase() && a.toLowerCase() !== person.name.toLowerCase())].join(", ")}
+            </span>
+          </h3>
+          <button className="btn ghost small" onClick={() => setEditing(true)} aria-label={`Edit ${person.name}`}>
+            <Icon name="pencil" size={16} /> Edit
+          </button>
+        </div>
       )}
       <Facts facts={facts} onChange={onChange} />
       <AddFact subjectType="person" subjectId={person.id} onAdded={onChange} />
