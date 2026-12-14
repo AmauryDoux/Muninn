@@ -1,5 +1,17 @@
 # Progress and decisions
 
+## 2026-12-14: find, add and change things without the chat
+
+- **Asked by the user:** build everything in the feature and usability review (first part: the quick wins).
+- **Search bar.** There was no way to find a note except asking the chat, an AI call. A search icon in the top bar opens `#/search`: results as you type (300 ms pause) in three groups, people, things, notes and tasks, plus your last six searches. `GET /api/search?q=` (`routes/search.ts`) matches words by code (`core/search.ts`: every word must start a word in the title, note, people, place or category fields; accents and case ignored; title and whole-word matches rank higher; open items before done ones) over the 600 most recent items. From 4 characters it also adds close meanings from the same embeddings the chat uses (cosine 0.62 or more, so "car" can find "oil change" but unrelated notes stay out). Facts are left out on purpose: reading them needs the fresh Face ID check that Memory asks for.
+- **Quick add.** A + in the chat box opens a short form (what, today/tomorrow/a day, time, repeat, for someone). It posts to `/api/life/items` with no category, which now creates a plain task. For people who would rather tap than talk.
+- **Snooze to any time.** The snooze sheet adds "This weekend" (the coming Saturday morning) and "Pick a date and time…". The item route takes `until`, an ISO time in the next year; undo works as for presets.
+- **Asks before wiping.** "New conversation" asks first. Deleting a fact asks first.
+- **Editing is visible.** The item title has a pencil with Save and Cancel; every editable value on the item screen shows a pencil; people have an Edit button; facts are edited in a sheet instead of the browser's prompt box; the person form has Cancel.
+- **Plain words.** Memory shows "Shoe size" instead of `shoe_size`, "You told me" instead of `told`, and habits as sentences ("You usually run errands on Saturday") instead of JSON, never raw data even for a habit it doesn't know. The first-run screen no longer mentions `wrangler`. Settings: "Download my data"; system status and AI costs are folded under Advanced. Life's examples are general ones.
+- **Voice in the phone's language** instead of always US English.
+- **Cost:** none. Search uses no model; the meaning part is one Workers AI embedding (free tier) per pause in typing.
+
 ## 2026-12-08: move anything to any day by saying it
 
 - **Asked by the user:** when he says in a conversation that a date changed, it should update; he picked "yes, any date, at once with Undo" over asking for a tap each time.

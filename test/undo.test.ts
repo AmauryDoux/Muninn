@@ -12,8 +12,8 @@ const rs = { ...DEFAULT_REMINDER_SETTINGS, tz: "UTC" };
 let repo: Repo;
 const ID = "01J00000000000000000000001";
 
-const act = (action: string, preset?: string) =>
-  actOnItem(repo, new Request("https://m.test/x", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ action, preset }) }), ID, rs);
+const act = (action: string, preset?: string, until?: string) =>
+  actOnItem(repo, new Request("https://m.test/x", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ action, preset, until }) }), ID, rs);
 const row = () => repo.db.prepare("SELECT status, window_start, window_end, snoozed_until FROM items WHERE id = ?").bind(ID).first<Record<string, string | null>>();
 
 beforeEach(async () => {
@@ -59,5 +59,19 @@ describe("undo", () => {
     vi.setSystemTime(Date.now() + 11 * 60_000);
     await expect(act("undo")).rejects.toMatchObject({ status: 409 });
     vi.useRealTimers();
+  });
+
+  it("snoozes to a picked time and undoes it", async () => {
+    const until = new Date(Date.now() + 3 * 86_400_000).toISOString();
+    await act("snooze", undefined, until);
+    expect((await row())!.snoozed_until).toBe(until);
+    await act("undo");
+    expect((await row())!.snoozed_until).toBeNull();
+  });
+
+  it("refuses a picked time in the past or more than a year ahead", async () => {
+    await expect(act("snooze", undefined, new Date(Date.now() - 60_000).toISOString())).rejects.toThrow();
+    await expect(act("snooze", undefined, new Date(Date.now() + 400 * 86_400_000).toISOString())).rejects.toThrow();
+    await expect(act("snooze", undefined, "soon")).rejects.toThrow();
   });
 });
