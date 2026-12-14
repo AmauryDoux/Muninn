@@ -25,6 +25,8 @@ export const SNAPSHOT_TABLES = [
   "google_calendars",
   "chat_messages",
   "chat_actions",
+  "lists",
+  "list_entries",
 ] as const;
 
 /** Settings that are only transient state. */

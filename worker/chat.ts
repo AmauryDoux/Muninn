@@ -49,6 +49,8 @@ import { actOnItem, getItem, moveItem, undoLastAction, unmoveItem } from "./rout
 import { searchVectors } from "./vectors";
 import { CalendarWriteError, createEvent, deleteCreatedEvent, eventTarget, moveEvent, restoreEvent, writableAccount } from "./google";
 import { eventTitle } from "./core/gcal";
+import { guessKind, matchList, splitEntries } from "./core/lists";
+import { addEntries, allLists, listsForContext, makeList } from "./routes/lists";
 
 const SUMMARY_KEY = "chat_summary";
 const UNDO_WINDOW_MS = 30 * 60_000;
@@ -65,7 +67,7 @@ const CARD_LIKE = /\b(?:\d[ -]?){13,19}\b/;
 
 export interface ActionView {
   id: string;
-  tool: "save_note" | "update_item" | "move_item" | "remember" | "add_to_calendar" | "move_event";
+  tool: "save_note" | "update_item" | "move_item" | "remember" | "add_to_list" | "add_to_calendar" | "move_event";
   status: "pending" | "done" | "undone" | "dismissed" | "failed";
   /** One line for the card: what was or would be done. Built by code, never by the model. */
   label: string;
@@ -76,6 +78,8 @@ export interface ActionView {
   question?: unknown;
   updated?: { item_id: string; done: boolean } | null;
   capture_id?: string | null;
+  /** add_to_list: the list, so the card can open it. */
+  list_id?: string;
   error?: string;
 }
 
@@ -277,6 +281,14 @@ async function buildPack(repo: Repo, text: string, now: Date, rs: ReminderSettin
     /* optional */
   }
 
+  // The user's lists with what is still on them, so "what's on my grocery list?" needs no tool.
+  let lists: Awaited<ReturnType<typeof listsForContext>> = [];
+  try {
+    lists = await listsForContext(repo);
+  } catch {
+    /* optional */
+  }
+
   const p = localParts(now, tz);
   const pack = {
     now: `${WEEKDAYS[p.weekday]} ${civilToIso(today)} ${String(p.hour).padStart(2, "0")}:${String(p.minute).padStart(2, "0")} (${tz})`,
@@ -290,6 +302,7 @@ async function buildPack(repo: Repo, text: string, now: Date, rs: ReminderSettin
     dates_next_14_days: coming,
     suggestions_shown_today: tips,
     calendar_events_today: eventsToday,
+    ...(lists.length ? { lists } : {}),
   };
   return { text: JSON.stringify(pack), knownIds: known };
 }
@@ -349,6 +362,7 @@ async function runTool(st: TurnState, name: string, input: Record<string, unknow
     case "update_item":
     case "move_item":
     case "remember":
+    case "add_to_list":
     case "add_to_calendar":
     case "move_event":
       return writeTool(st, name, input);
@@ -506,6 +520,8 @@ const describe = (tool: string, args: Record<string, unknown>, people: Person[])
       const who = self ? "Your" : `${matchPerson(people, { mention: about, relation: null })?.name ?? about}'s`;
       return `Remember ${who.toLowerCase() === "your" ? "your" : who} ${what}: ${asString(args.value, 120)}`;
     }
+    case "add_to_list":
+      return `Add to ${asString(args.list_name, 80) || "a list"}: ${(args.entries as string[]).join(", ")}`;
     case "add_to_calendar":
       return `Add to Google Calendar: ${asString(args.title, 120)}, ${dayWhen(String(args.date), args.time ? String(args.time) : null)}`;
     case "move_event":
@@ -569,6 +585,21 @@ async function validateWrite(st: TurnState, tool: string, input: Record<string, 
         return `I don't know who "${about}" is yet. Use save_note with the full sentence, which can add new people.`;
       }
       return { about: self ? "me" : about, key, value };
+    }
+    case "add_to_list": {
+      const said = asString(input.list, 80);
+      const raw = Array.isArray(input.entries) ? input.entries.filter((x): x is string => typeof x === "string") : [];
+      const entries = splitEntries(raw.join("\n"));
+      if (!said) return "list is required.";
+      if (!entries.length) return "entries is empty.";
+      const lists = await allLists(st.repo);
+      const found = matchList(lists, said);
+      if (!found) {
+        // Two or more lists could be meant ("Costco" and "Costco run"): ask rather than pick or make a third.
+        const names = lists.filter((l) => matchList([l], said)).map((l) => l.name);
+        if (names.length > 1) return `More than one list could be meant: ${names.join(", ")}. Ask the user which.`;
+      }
+      return { list_id: found?.id ?? null, list_name: found?.name ?? said.replace(/\s+list$/i, "").replace(/^./, (c) => c.toUpperCase()), entries };
     }
     case "add_to_calendar": {
       const title = eventTitle(input.title);
@@ -693,6 +724,20 @@ async function execute(repo: Repo, rs: ReminderSettings, people: Person[], id: s
       const item = ((await (await getItem(repo, row.id)).json()) as { item: ItemView }).item;
       await finish("done", { item_id: row.id, prev, at: now.toISOString() });
       return { ...base, status: "done", label: `Moved: ${item.title} to ${dayWhen(String(args.date), args.time ? String(args.time) : null)}`, item };
+    }
+    if (tool === "add_to_list") {
+      let listId = args.list_id ? String(args.list_id) : null;
+      let created = false;
+      if (listId && !(await repo.db.prepare("SELECT id FROM lists WHERE id = ?").bind(listId).first())) listId = null;
+      if (!listId) {
+        listId = (await makeList(repo, String(args.list_name), guessKind(String(args.list_name)))).id;
+        created = true;
+      }
+      const r = await addEntries(repo, { list_id: listId }, args.entries as string[]);
+      await finish("done", { list_id: listId, created, entry_ids: r.added.map((e) => e.id), at: new Date().toISOString() });
+      const name = String(args.list_name);
+      const text = r.added.length ? `Added to ${name}: ${r.added.map((e) => e.text).join(", ")}` : `Already on ${name}: ${r.skipped.join(", ")}`;
+      return { ...base, status: "done", label: r.skipped.length && r.added.length ? `${text} (already there: ${r.skipped.join(", ")})` : text, list_id: listId };
     }
     if (tool === "remember") {
       const about = String(args.about);
@@ -1068,6 +1113,14 @@ async function undo(repo: Repo, rs: ReminderSettings, tool: string, r: Record<st
   if (tool === "move_item") {
     if (!r.at || now - Date.parse(String(r.at)) > UNDO_WINDOW_MS) throw tooLate();
     await unmoveItem(repo, String(r.item_id), r.prev as Record<string, string | null>, String(r.at), rs.tz);
+    return;
+  }
+  if (tool === "add_to_list") {
+    if (!r.at || now - Date.parse(String(r.at)) > UNDO_WINDOW_MS) throw tooLate();
+    const ids = (r.entry_ids as string[] | undefined) ?? [];
+    if (ids.length) await repo.db.prepare(`DELETE FROM list_entries WHERE id IN (${ids.map(() => "?").join(",")})`).bind(...ids).run();
+    // A list the chat made for this is taken away too, unless something else was added to it since.
+    if (r.created) await repo.db.prepare("DELETE FROM lists WHERE id = ? AND NOT EXISTS (SELECT 1 FROM list_entries WHERE list_id = ?)").bind(String(r.list_id), String(r.list_id)).run();
     return;
   }
   if (tool === "remember") {

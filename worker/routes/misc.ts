@@ -489,9 +489,15 @@ export async function buildExport(repo: Repo) {
   const settings = await getSettingsMap(db);
   const { results: chatRows } = await db.prepare("SELECT id, role, text_enc, created_at FROM chat_messages ORDER BY id").all<{ id: string; role: string; text_enc: string; created_at: string }>();
   const chatSummary = settings.get("chat_summary");
+  const { results: listRows } = await db.prepare("SELECT * FROM lists ORDER BY position").all<Record<string, string | number | null>>();
+  const { results: entryRows } = await db.prepare("SELECT * FROM list_entries ORDER BY position").all<Record<string, string | number | null>>();
+  const lists = await Promise.all(listRows.map(async ({ name_enc, ...l }) => ({ ...l, name: await c.decrypt(String(name_enc), `lists:${l.id}:name`) })));
+  const listEntries = await Promise.all(entryRows.map(async ({ text_enc, ...e }) => ({ ...e, text: await c.decrypt(String(text_enc), `list_entries:${e.id}:text`) })));
   return {
     format: "muninn-export",
     version: 2,
+    lists,
+    list_entries: listEntries,
     exported_at: new Date().toISOString(),
     settings: Object.fromEntries(USER_SETTING_KEYS.map((k) => [k, settings.get(k) ?? null])),
     people: await repo.people(),

@@ -247,15 +247,18 @@ export function Settings({ onSignedOut }: { onSignedOut: () => void }) {
         </div>
       </section>
 
-      <Health />
-
-      <Usage />
-
       <section className="card">
         <h3>Your data</h3>
-        <p className="muted small">Everything Muninn holds, as JSON. Search uses {s.vectorize ? "Vectorize" : "vectors stored in D1"}.</p>
-        <button className="btn" onClick={download}>Export JSON</button>
+        <p className="muted small">Download a copy of everything Muninn knows: your notes, tasks, people and settings, in one file.</p>
+        <button className="btn" onClick={download}>Download my data</button>
       </section>
+
+      <details className="advanced">
+        <summary>Advanced: system status and AI costs</summary>
+        <p className="muted small">For whoever runs this Muninn. Search uses {s.vectorize ? "Vectorize" : "vectors stored in D1"}.</p>
+        <Health />
+        <Usage />
+      </details>
       <p className="muted tiny center">Version {BUILD}</p>
     </div>
   );

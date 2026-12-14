@@ -69,7 +69,7 @@ export function Setup({ onDone }: { onDone: () => void }) {
     <form className="auth" onSubmit={submit} method="post" action="/login">
       <img className="logo-xl" src="/icons/raven.svg" alt="" width={96} height={96} />
       <h1>Set up Muninn</h1>
-      <p className="muted">Enter the setup code you stored with <code>wrangler secret put SETUP_CODE</code>, then pick a username and password. You will add a passkey (Face ID) next.</p>
+      <p className="muted">Enter the setup code you were given, then pick a username and password. Next you'll turn on Face ID, so you rarely need the password.</p>
       <label className="field">
         Setup code
         <input name="setup-code" value={code} onChange={(e) => setCode(e.target.value)} autoComplete="one-time-code" autoCapitalize="characters" required />

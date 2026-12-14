@@ -4,6 +4,7 @@ import { errText } from "./auth";
 import { localDate, localTime, when, zonedInstant } from "./fmt";
 import { Icon } from "./icons";
 import { Disclaimer, PersonInput, haptic } from "./ui";
+import { QuickAdd } from "./quickadd";
 
 type SR = {
   lang: string;
@@ -30,7 +31,8 @@ function grow(el: HTMLTextAreaElement) {
  * above it. Saves, changes and memories show as cards in the reply, with Undo, or with Confirm when the assistant had
  * just read calendar text written by someone else.
  */
-export function CaptureBox({ onCaptured }: { onCaptured: () => void }) {
+export function CaptureBox({ onCaptured, people }: { onCaptured: () => void; people: Person[] }) {
+  const [adding, setAdding] = useState(false);
   const [text, setText] = useState("");
   const [busy, setBusy] = useState(false);
   const [listening, setListening] = useState<"" | "speech" | "record">("");
@@ -172,6 +174,7 @@ export function CaptureBox({ onCaptured }: { onCaptured: () => void }) {
   }
 
   async function startOver() {
+    if (!confirm("Start a new conversation? The messages so far are cleared. What Muninn saved from them stays.")) return;
     try {
       await api("/api/chat", { method: "DELETE" });
       setMsgs([]);
@@ -227,7 +230,8 @@ export function CaptureBox({ onCaptured }: { onCaptured: () => void }) {
       return;
     }
     const sr = new Ctor();
-    sr.lang = "en-US";
+    // The phone's language, so voice works for people who don't speak US English.
+    sr.lang = navigator.language || "en-US";
     sr.interimResults = false;
     sr.continuous = false;
     let got = false;
@@ -312,6 +316,9 @@ export function CaptureBox({ onCaptured }: { onCaptured: () => void }) {
           submit();
         }}
       >
+        <button type="button" className="roundbtn" onClick={() => setAdding(true)} aria-label="Add a task by hand">
+          <Icon name="plus" />
+        </button>
         <button type="button" className={listening ? "roundbtn rec" : "roundbtn"} onClick={mic} aria-label={listening ? "Stop" : "Speak"}>
           <Icon name={listening ? "x" : "mic"} />
         </button>
@@ -340,6 +347,7 @@ export function CaptureBox({ onCaptured }: { onCaptured: () => void }) {
           {busy ? <span className="spinner" /> : <Icon name="send" />}
         </button>
       </form>
+      {adding && <QuickAdd people={people} onClose={() => setAdding(false)} onAdded={onCaptured} />}
     </>
   );
 }
@@ -443,6 +451,10 @@ function ActionCard({ a, at, onAction, onChanged, onNavigate }: { a: ChatAction;
         <Icon name={icon} size={14} className={a.status === "done" ? "tone-ok" : a.status === "failed" ? "tone-bad" : undefined} />{" "}
         {a.item && !off ? (
           <a href={`#/item/${a.item.id}`} onClick={onNavigate}>
+            {a.label}
+          </a>
+        ) : a.list_id && !off ? (
+          <a href={`#/list/${a.list_id}`} onClick={onNavigate}>
             {a.label}
           </a>
         ) : (

@@ -81,5 +81,7 @@ describe("snoozeUntil", () => {
     expect(snoozeUntil("evening", now, S).toISOString()).toBe(at(24, 19).toISOString());
     expect(snoozeUntil("tomorrow", now, S).toISOString()).toBe(at(24, 9).toISOString());
     expect(snoozeUntil("next_week", now, S).toISOString()).toBe(at(30, 9).toISOString());
+    expect(snoozeUntil("weekend", now, S).toISOString()).toBe(at(28, 9).toISOString()); // the coming Saturday
+    expect(snoozeUntil("weekend", at(28, 8), S).toISOString()).toBe(at(28 + 7, 9).toISOString()); // on Saturday, the next one
   });
 });

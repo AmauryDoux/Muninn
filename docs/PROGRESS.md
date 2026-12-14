@@ -1,5 +1,26 @@
 # Progress and decisions
 
+## 2026-12-14: lists and steps
+
+- **Asked by the user:** build everything in the feature and usability review (second part: lists and subtasks).
+- **Lists.** Groceries, packing, a store, anything: Life starts with a Lists section, `#/lists` has them all and `#/list/<id>` one. Type "eggs, milk" in the box to add two (split on lines, commas and semicolons, never on "and", so "mac and cheese" stays whole; what is already on the list isn't added twice). Tick to move an entry under Ticked; "Clear ticked" after the shop. Tap an entry to reword it.
+- **In the chat.** A new write tool `add_to_list` ("add eggs and milk to the grocery list") finds the list by name ("grocery list" finds "Groceries"; when two lists fit equally it asks), or makes one with a kind guessed from the name. It runs at once with Undo (30 minutes); undo removes the entries it added and the list too if the chat made it and nothing else was added. The lists and their open entries (up to 40) are in the chat's context, so "what's on my grocery list?" needs no tool.
+- **Steps on any item.** The item screen has Steps ("Renew passport": photo, form, pay), with the same add and tick.
+- **Storage** (migration 0012, additive): `lists` and `list_entries`. An entry belongs to a list or an item (a CHECK enforces exactly one); text and list names are encrypted like every other user text (AAD `list_entries:<id>:text`, `lists:<id>:name`); entries go with their list or item (ON DELETE CASCADE). Both tables are in the weekly backup and the JSON export. Deleting a whole list needs the fresh check, like deleting a thing.
+- **Cost:** none beyond the chat's own call. The context grows by the list names and up to 40 short entries.
+
+## 2026-12-14: find, add and change things without the chat
+
+- **Asked by the user:** build everything in the feature and usability review (first part: the quick wins).
+- **Search bar.** There was no way to find a note except asking the chat, an AI call. A search icon in the top bar opens `#/search`: results as you type (300 ms pause) in three groups, people, things, notes and tasks, plus your last six searches. `GET /api/search?q=` (`routes/search.ts`) matches words by code (`core/search.ts`: every word must start a word in the title, note, people, place or category fields; accents and case ignored; title and whole-word matches rank higher; open items before done ones) over the 600 most recent items. From 4 characters it also adds close meanings from the same embeddings the chat uses (cosine 0.62 or more, so "car" can find "oil change" but unrelated notes stay out). Facts are left out on purpose: reading them needs the fresh Face ID check that Memory asks for.
+- **Quick add.** A + in the chat box opens a short form (what, today/tomorrow/a day, time, repeat, for someone). It posts to `/api/life/items` with no category, which now creates a plain task. For people who would rather tap than talk.
+- **Snooze to any time.** The snooze sheet adds "This weekend" (the coming Saturday morning) and "Pick a date and time…". The item route takes `until`, an ISO time in the next year; undo works as for presets.
+- **Asks before wiping.** "New conversation" asks first. Deleting a fact asks first.
+- **Editing is visible.** The item title has a pencil with Save and Cancel; every editable value on the item screen shows a pencil; people have an Edit button; facts are edited in a sheet instead of the browser's prompt box; the person form has Cancel.
+- **Plain words.** Memory shows "Shoe size" instead of `shoe_size`, "You told me" instead of `told`, and habits as sentences ("You usually run errands on Saturday") instead of JSON, never raw data even for a habit it doesn't know. The first-run screen no longer mentions `wrangler`. Settings: "Download my data"; system status and AI costs are folded under Advanced. Life's examples are general ones.
+- **Voice in the phone's language** instead of always US English.
+- **Cost:** none. Search uses no model; the meaning part is one Workers AI embedding (free tier) per pause in typing.
+
 ## 2026-12-11: full audit, and the fixes
 
 - **Asked by the user:** a pass on the whole app for bugs, then fix them. Reviewed `main` at 0e5d1f6 (527 tests, lint, typecheck and build green before). Everything below has a test unless it says otherwise.
