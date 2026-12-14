@@ -320,6 +320,36 @@ describe("a note about an existing item updates it", () => {
     expect((await repo.getItemRow(giftId))!.window_start).toBe(before.window_start);
   });
 
+  it("a resend of a note that was added to an item changes nothing and costs no model call", async () => {
+    reply = () => capture({ kind: "note", title: "Bought necklace", update: "1" });
+    const sendWith = async (client_id: string) =>
+      (await handleCapture(repo, new Request("https://m.test/api/capture", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ text: "bought her the silver necklace", client_id }) }), TZ)).json() as Promise<Record<string, any>>;
+    const first = await sendWith("queue-1");
+    expect(first.updated.item_id).toBe(giftId);
+    const before = calls.length;
+    // The phone never heard back and sends the queued note again: it used to fail on the unique client id, forever.
+    const again = await sendWith("queue-1");
+    expect(again.duplicate).toBe(true);
+    expect(again.item.id).toBe(giftId);
+    expect(calls.length).toBe(before);
+    expect((await details(giftId))!.match(/silver necklace/g)).toHaveLength(1);
+    expect(await count()).toBe(1);
+  });
+
+  it("undoing a note that moved a dated item puts its reminders back on the old day", async () => {
+    reply = () => capture({ kind: "event", title: "Recital", subtype: "occasion", when: { ...noTime, type: "date", date: "2099-06-20" } });
+    const occasion = (await send("Emma's recital is on 20 June 2099")).item.id;
+    const fires = async () => (await repo.db.prepare("SELECT anchor_date FROM triggers WHERE anchor_id = ? ORDER BY anchor_date").bind(occasion).all<{ anchor_date: string }>()).results.map((r) => r.anchor_date);
+    const was = await fires();
+    reply = (r) => capture({ kind: "note", title: "Moved", update: /"ref":"(\d)","title":"Recital"/.exec(r.messages[0].content)?.[1] ?? "", update_moves: true, when: { ...noTime, type: "date", date: "2099-06-27" } });
+    const b = await send("the recital moved to 27 June 2099");
+    expect(b.updated.item_id).toBe(occasion);
+    expect(was.length).toBeGreaterThan(0);
+    expect(await fires()).not.toEqual(was);
+    await revert(b.capture_id, false);
+    expect(await fires()).toEqual(was);
+  });
+
   it("closes the item when the note says it is finished", async () => {
     reply = () => capture({ kind: "note", title: "Gift done", update: "1", update_done: true });
     const b = await send("wife's gift is sorted, wrapped and hidden");
