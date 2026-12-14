@@ -15,6 +15,8 @@ interface Summary {
   balances: { person_id: string | null; name: string; cur: string; minor: number; count: number }[];
   study: { current: number; best: number; todayDone: boolean; weekMinutes: number; daysSinceLast: number | null };
   things: number;
+  subscriptions: { count: number; monthly: { cur: string; minor: number }[] };
+  habits: { id: string; title: string; thisWeek: number; goal: number; weeks: number }[];
 }
 
 const MON = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
@@ -76,6 +78,22 @@ export function LifeHome() {
           <div className="v">{s.balances.length ? s.balances.length : "—"}</div>
           <div className="l">{s.balances.length ? `open balance${s.balances.length > 1 ? "s" : ""}` : "nobody owes anybody"}</div>
         </a>
+        {s.subscriptions.count > 0 && (
+          <a className="stat" href="#/life/subscription">
+            <Icon name="repeat" />
+            <div className="v">{s.subscriptions.monthly.map((m) => formatMoney(m)).join(" + ")}</div>
+            <div className="l">a month in {s.subscriptions.count} subscription{s.subscriptions.count > 1 ? "s" : ""}</div>
+          </a>
+        )}
+        {s.habits.length > 0 && (
+          <a className="stat" href="#/life/habit">
+            <Icon name="flame" />
+            <div className="v">
+              {s.habits.filter((h) => h.thisWeek >= h.goal).length}/{s.habits.length}
+            </div>
+            <div className="l">habits on track this week</div>
+          </a>
+        )}
       </div>
 
       {/* Areas you use, grouped; the rest folded under "More areas" so an empty app isn't a wall of "Empty". */}
@@ -196,10 +214,14 @@ export function CategoryScreen({ subtype, people, onBack }: { subtype: string; p
   const [all, setAll] = useState(cat?.initialStatus === "done");
   const [adding, setAdding] = useState(false);
   const [msg, setMsg] = useState("");
+  const [loads, setLoads] = useState(0);
   const load = useCallback(
     () =>
       api<{ items: Item[] }>(`/api/life/items?subtype=${subtype}&status=${all ? "all" : "open"}`)
-        .then((r) => setItems(r.items))
+        .then((r) => {
+          setItems(r.items);
+          setLoads((n) => n + 1);
+        })
         .catch((e) => setMsg(errText(e))),
     [subtype, all],
   );
@@ -216,7 +238,7 @@ export function CategoryScreen({ subtype, people, onBack }: { subtype: string; p
         </span>
         <h1 className="largetitle grow">{cat.plural}</h1>
       </div>
-      <p className="muted small">Or just say it: "{example(subtype)}"</p>
+      {example(subtype) && <p className="muted small">Or just say it: "{example(subtype)}"</p>}
       <div className="row">
         <div className="seg grow">
           <button className={all ? "" : "on"} onClick={() => setAll(false)}>
@@ -231,7 +253,7 @@ export function CategoryScreen({ subtype, people, onBack }: { subtype: string; p
         </button>
       </div>
       {subtype === "seasonal" && <SeasonalStarter onAdded={load} />}
-      {(subtype === "debt" || subtype === "study_session") && <CategoryStats subtype={subtype} key={items?.length ?? 0} />}
+      {["debt", "study_session", "habit", "subscription"].includes(subtype) && <CategoryStats subtype={subtype} key={loads} />}
       {msg && <p className="error">{msg}</p>}
       <div className="edit">{items == null ? <p className="muted center">Loading…</p> : items.length ? <ItemList items={items} onChange={load} /> : <Empty icon={cat.icon}>Nothing here yet.</Empty>}</div>
       {adding && (
@@ -257,6 +279,33 @@ function CategoryStats({ subtype }: { subtype: string }) {
     api<Summary>("/api/life").then(setS).catch(() => {});
   }, []);
   if (!s) return null;
+  if (subtype === "subscription") {
+    if (!s.subscriptions.count) return null;
+    return (
+      <div className="stats edit">
+        <div className="stat">
+          <Icon name="repeat" />
+          <div className="v">{s.subscriptions.monthly.map((m) => formatMoney(m)).join(" + ")}</div>
+          <div className="l">a month, yearly and weekly ones counted per month</div>
+        </div>
+      </div>
+    );
+  }
+  if (subtype === "habit") {
+    if (!s.habits.length) return null;
+    return (
+      <div className="card tight edit">
+        {s.habits.map((h) => (
+          <div key={h.id} className="balance">
+            <span>{h.title}</span>
+            <span className={h.thisWeek >= h.goal ? "amt tone-ok" : "amt"}>
+              {h.thisWeek} of {h.goal} this week{h.weeks > 1 ? ` · ${h.weeks} weeks in a row` : ""}
+            </span>
+          </div>
+        ))}
+      </div>
+    );
+  }
   if (subtype === "debt") {
     if (!s.balances.length) return null;
     return (
@@ -286,7 +335,7 @@ function CategoryStats({ subtype }: { subtype: string }) {
   );
 }
 
-function example(subtype: string): string {
+function example(subtype: string): string | undefined {
   return (
     {
       gift_idea: "Sarah mentioned she likes that blue scarf",
@@ -314,7 +363,7 @@ function AddForm({ subtype, people, onDone }: { subtype: string; people: Person[
   const [thing, setThing] = useState("");
   const [date, setDate] = useState("");
   const [time, setTime] = useState("");
-  const [repeat, setRepeat] = useState(subtype === "medication" ? "FREQ=DAILY" : "");
+  const [repeat, setRepeat] = useState(subtype === "medication" || subtype === "habit" ? "FREQ=DAILY" : "");
   const [step, setStep] = useState<"basics" | "attrs">("basics");
   const [err, setErr] = useState("");
   const dated = cat.kind !== "note";
@@ -367,7 +416,7 @@ function AddForm({ subtype, people, onDone }: { subtype: string; people: Person[
           </label>
         </div>
       )}
-      {(subtype === "medication" || subtype === "seasonal" || subtype === "follow_up") && (
+      {(subtype === "medication" || subtype === "seasonal" || subtype === "follow_up" || subtype === "habit") && (
         <label className="field">
           Repeats
           <select value={repeat} onChange={(e) => setRepeat(e.target.value)}>

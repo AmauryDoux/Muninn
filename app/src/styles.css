@@ -629,3 +629,5 @@ form.add-entry .full { flex-basis: 100%; margin: 0; }
 .welcome-person .row { flex-direction: row; gap: 8px; align-items: flex-end; }
 .center-chips { justify-content: center; margin: 8px 0; }
 .avatar { width: 44px; height: 44px; border-radius: 22px; }
+.card.action.draft textarea { width: 100%; font: inherit; resize: vertical; }
+a.btn { text-decoration: none; display: inline-flex; align-items: center; justify-content: center; }

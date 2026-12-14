@@ -4,6 +4,7 @@ import { errText } from "./auth";
 import { localDate, when } from "./fmt";
 import { Icon } from "./icons";
 import { Disclaimer, PersonInput, haptic } from "./ui";
+import { DraftCard } from "./draftcard";
 import { QuickAdd } from "./quickadd";
 import { EXAMPLES } from "./welcome";
 
@@ -402,6 +403,7 @@ function Bubble({ m, onAction, onChanged, onNavigate }: { m: ChatMessage; onActi
         )}
       </div>
       {meta?.actions.map((a) => <ActionCard key={a.id} a={a} onAction={onAction} onChanged={onChanged} onNavigate={onNavigate} />)}
+      {meta?.drafts?.map((d, i) => <DraftCard key={i} d={d} />)}
       {!!meta?.items.length && (
         <ul className="list cited">
           {meta.items.map((i) => (
