@@ -7,7 +7,7 @@ import { Icon } from "./icons";
 import { Sheet } from "./ui";
 import { factLabel, patternText, sourceLabel } from "./knowtext";
 
-interface Fact {
+export interface Fact {
   id: string;
   subject_type: string;
   subject_id: string | null;
@@ -29,7 +29,7 @@ interface Pattern {
 const RELATIONS = ["wife", "husband", "partner", "daughter", "son", "child", "mother", "father", "sister", "brother", "friend", "colleague", "boss", "neighbor", "other"];
 
 /** "What I know about you": every fact and pattern with its source and date, each editable or deletable. */
-export function Know({ onPeopleChanged, focus, onFocused }: { onPeopleChanged: () => void; focus?: string | null; onFocused?: () => void }) {
+export function Know({ onPeopleChanged }: { onPeopleChanged: () => void }) {
   const [data, setData] = useState<{ people: Person[]; facts: Fact[]; patterns: Pattern[] } | null>(null);
   const [err, setErr] = useState("");
   const load = () =>
@@ -40,12 +40,6 @@ export function Know({ onPeopleChanged, focus, onFocused }: { onPeopleChanged: (
     load();
   }, []);
 
-  // Opened from search on a person: scroll to them once the list is there.
-  useEffect(() => {
-    if (!data || !focus) return;
-    document.getElementById(`person-${focus}`)?.scrollIntoView({ block: "start", behavior: "smooth" });
-    onFocused?.();
-  }, [data, focus, onFocused]);
   if (!data) return <p className="muted center">{err || "Loading…"}</p>;
   const factsFor = (type: string, id: string | null) => data.facts.filter((f) => f.subject_type === type && f.subject_id === id);
   const reload = () => {
@@ -88,7 +82,7 @@ export function Know({ onPeopleChanged, focus, onFocused }: { onPeopleChanged: (
   );
 }
 
-function Facts({ facts, onChange }: { facts: Fact[]; onChange: () => void }) {
+export function Facts({ facts, onChange }: { facts: Fact[]; onChange: () => void }) {
   const [editing, setEditing] = useState<Fact | null>(null);
   if (!facts.length) return <p className="muted small">Nothing yet.</p>;
   return (
@@ -160,7 +154,7 @@ function FactSheet({ fact, onClose, onChange }: { fact: Fact; onClose: () => voi
   );
 }
 
-function AddFact({ subjectType, subjectId, onAdded }: { subjectType: "me" | "person"; subjectId: string | null; onAdded: () => void }) {
+export function AddFact({ subjectType, subjectId, onAdded }: { subjectType: "me" | "person"; subjectId: string | null; onAdded: () => void }) {
   const [key, setKey] = useState("");
   const [value, setValue] = useState("");
   return (
@@ -257,7 +251,7 @@ function PersonCard({ person, facts, others, onChange }: { person: Person; facts
       ) : (
         <div className="row">
           <h3 className="grow">
-            {person.name}
+            <a href={`#/person/${person.id}`}>{person.name}</a>
             <span className="muted small">
               {" · "}
               {[person.relation, ...person.aliases.filter((a) => a.toLowerCase() !== person.relation.toLowerCase() && a.toLowerCase() !== person.name.toLowerCase())].join(", ")}
