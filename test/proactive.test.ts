@@ -402,7 +402,7 @@ describe("signing out stops notifications", () => {
 
   it("raising the AI budget needs a fresh check; lowering it does not", async () => {
     const put = (v: string, reauthAt: Date) =>
-      putSettings(repo, new Request("https://m.test/api/settings", { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ ai_budget_usd: v }) }), { idHash: "h", reauthAt });
+      putSettings(repo, new Request("https://m.test/api/settings", { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ ai_budget_usd: v }) }), { idHash: "h", reauthAt, memberId: null });
     const stale = new Date(Date.now() - 3600_000);
     await expect(put("50", stale)).rejects.toMatchObject({ status: 403, code: "reauth_required" });
     expect((await put("1", stale)).status).toBe(200);

@@ -12,6 +12,8 @@ export interface ListSummary {
   open: number;
   total: number;
   preview: string[];
+  /** Everyone in the household sees it. */
+  shared?: boolean;
 }
 export interface Entry {
   id: string;
@@ -23,7 +25,7 @@ export interface Entry {
 const ICON: Record<ListSummary["kind"], string> = { shopping: "box", packing: "briefcase", todo: "check", other: "known" };
 
 /** The lists, newest-used first, with what's still on each. */
-export function ListsScreen({ onBack }: { onBack: () => void }) {
+export function ListsScreen({ onBack, member }: { onBack: () => void; member?: boolean }) {
   const [lists, setLists] = useState<ListSummary[] | null>(null);
   const [adding, setAdding] = useState(false);
   const [err, setErr] = useState("");
@@ -39,17 +41,17 @@ export function ListsScreen({ onBack }: { onBack: () => void }) {
   }, [load]);
   return (
     <div>
-      <Back onClick={onBack} />
+      {!member && <Back onClick={onBack} />}
       <div className="row">
-        <h1 className="largetitle grow">Lists</h1>
+        <h1 className="largetitle grow">{member ? "Our lists" : "Lists"}</h1>
         <button className="btn primary small" onClick={() => setAdding(true)}>
           <Icon name="plus" size={18} /> New list
         </button>
       </div>
-      <p className="muted small">Or say it: "add eggs and milk to the grocery list".</p>
+      <p className="muted small">{member ? "Lists shared with the household. Anyone here can add and tick." : 'Or say it: "add eggs and milk to the grocery list".'}</p>
       {err && <p className="error">{err}</p>}
       {!lists ? <p className="muted center">Loading…</p> : <ListCards lists={lists} empty />}
-      {adding && <NewList onClose={() => setAdding(false)} onMade={(id) => (location.hash = `#/list/${id}`)} />}
+      {adding && <NewList member={member} onClose={() => setAdding(false)} onMade={(id) => (location.hash = `#/list/${id}`)} />}
     </div>
   );
 }
@@ -65,7 +67,7 @@ export function ListCards({ lists, empty }: { lists: ListSummary[]; empty?: bool
           </span>
           <a className="body" href={`#/list/${l.id}`}>
             <span className="title">{l.name}</span>
-            <span className="meta">{l.open ? `${l.open} to go${l.preview.length ? `: ${l.preview.join(", ")}${l.open > l.preview.length ? "…" : ""}` : ""}` : l.total ? "All done" : "Empty"}</span>
+            <span className="meta">{l.shared ? "Shared · " : ""}{l.open ? `${l.open} to go${l.preview.length ? `: ${l.preview.join(", ")}${l.open > l.preview.length ? "…" : ""}` : ""}` : l.total ? "All done" : "Empty"}</span>
           </a>
           <Icon name="chevronRight" className="chev" size={18} />
         </li>
@@ -74,8 +76,9 @@ export function ListCards({ lists, empty }: { lists: ListSummary[]; empty?: bool
   );
 }
 
-function NewList({ onClose, onMade }: { onClose: () => void; onMade: (id: string) => void }) {
+function NewList({ onClose, onMade, member }: { onClose: () => void; onMade: (id: string) => void; member?: boolean }) {
   const [name, setName] = useState("");
+  const [shared, setShared] = useState(false);
   const [err, setErr] = useState("");
   return (
     <Sheet title="New list" onClose={onClose}>
@@ -84,7 +87,7 @@ function NewList({ onClose, onMade }: { onClose: () => void; onMade: (id: string
           e.preventDefault();
           if (!name.trim()) return setErr("Give it a name.");
           try {
-            const r = await api<{ list: { id: string } }>("/api/lists", { body: { name: name.trim() } });
+            const r = await api<{ list: { id: string } }>("/api/lists", { body: { name: name.trim(), shared } });
             onClose();
             onMade(r.list.id);
           } catch (x) {
@@ -103,6 +106,11 @@ function NewList({ onClose, onMade }: { onClose: () => void; onMade: (id: string
             </button>
           ))}
         </div>
+        {!member && (
+          <label className="checkline small">
+            <input type="checkbox" checked={shared} onChange={(e) => setShared(e.target.checked)} /> Share with the household
+          </label>
+        )}
         {err && <p className="error">{err}</p>}
         <button className="btn primary block">Make list</button>
       </form>
@@ -111,13 +119,13 @@ function NewList({ onClose, onMade }: { onClose: () => void; onMade: (id: string
 }
 
 /** One list: add at the top, tick to move down, clear the ticked ones after the shop. */
-export function ListScreen({ id, onBack }: { id: string; onBack: () => void }) {
-  const [data, setData] = useState<{ list: { id: string; name: string }; entries: Entry[] } | null>(null);
+export function ListScreen({ id, onBack, member }: { id: string; onBack: () => void; member?: boolean }) {
+  const [data, setData] = useState<{ list: { id: string; name: string; shared?: boolean }; entries: Entry[] } | null>(null);
   const [err, setErr] = useState("");
   const [renaming, setRenaming] = useState(false);
   const load = useCallback(
     () =>
-      api<{ list: { id: string; name: string }; entries: Entry[] }>(`/api/lists/${id}`)
+      api<{ list: { id: string; name: string; shared?: boolean }; entries: Entry[] }>(`/api/lists/${id}`)
         .then(setData)
         .catch((e) => setErr(errText(e))),
     [id],
@@ -133,10 +141,24 @@ export function ListScreen({ id, onBack }: { id: string; onBack: () => void }) {
       <Back onClick={onBack} label="Lists" />
       <div className="row title-row">
         <h1 className="largetitle grow">{data.list.name}</h1>
-        <button className="iconbtn" aria-label="Rename or delete" onClick={() => setRenaming(true)}>
-          <Icon name="pencil" size={20} />
-        </button>
+        {!member && (
+          <button className="iconbtn" aria-label="Rename or delete" onClick={() => setRenaming(true)}>
+            <Icon name="pencil" size={20} />
+          </button>
+        )}
       </div>
+      {!member && (
+        <button
+          className="btn ghost small"
+          onClick={() =>
+            api(`/api/lists/${id}`, { method: "PATCH", body: { shared: !data.list.shared } })
+              .then(load)
+              .catch((e) => setErr(errText(e)))
+          }
+        >
+          {data.list.shared ? "Shared with the household · Stop sharing" : "Share with the household"}
+        </button>
+      )}
       <AddEntries path={`/api/lists/${id}/entries`} placeholder="Add: eggs, milk, bread" onAdded={load} />
       {err && <p className="error">{err}</p>}
       {open.length ? <Entries entries={open} onChange={load} /> : <Empty icon="check">{done.length ? "Everything's ticked off." : "Nothing on this list yet."}</Empty>}

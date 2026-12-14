@@ -10,6 +10,8 @@ interface SessionRow {
   created_at: string;
   last_seen_at: string;
   current: boolean;
+  /** A household member's name, for their sign-ins. */
+  member?: string | null;
 }
 
 export function Sessions({ hasPasskey, onMsg }: { hasPasskey: boolean; onMsg: (m: string) => void }) {
@@ -26,6 +28,7 @@ export function Sessions({ hasPasskey, onMsg }: { hasPasskey: boolean; onMsg: (m
       <ul className="plain">
         {rows.map((s) => (
           <li key={s.id}>
+            {s.member ? `${s.member}: ` : ""}
             {s.device}{" "}
             <span className="muted small">
               {s.current ? "this device" : `seen ${ago(s.last_seen_at)}`}, since {ago(s.created_at)}
