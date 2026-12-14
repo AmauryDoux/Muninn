@@ -1,12 +1,20 @@
 # Progress and decisions
 
+## 2026-12-14: habits, subscriptions, and texts and emails drafted for you
+
+- **Asked by the user:** build everything in the feature and usability review (fifth part).
+- **Habits** (Health). A habit has a weekly goal (1 to 7 times) and comes back every day after it is ticked. The Habits screen shows "2 of 3 this week · 4 weeks in a row"; Life shows how many are on track. Progress counts distinct days from `done` events (an undone tick is renamed `done_undone`, so it drops out). Pure logic in `worker/core/habits.ts`.
+- **Subscriptions & bills** (Money): price, every month/year/week, next renewal, where to cancel. A reminder comes 3 days before each renewal (1 for weekly) while it is kept; Life shows the monthly total per currency.
+- Both categories are **form-only for now** (`parsed: false`): the note parser's schema has an unpublished size limit, so they join it only after `npm run check:ai` has passed with them. Recall can still ask for them.
+- **Drafted texts and emails.** New chat tool `draft_message`: "text Emma happy birthday" shows a card with the words (editable), Copy, and Open in Messages or Mail with the person's saved phone or email filled in. Muninn never sends anything itself, and drafting is not a write (no Undo needed, nothing saved).
+
 ## 2026-12-14: a switch for each kind of message, why each was sent, and an accessibility pass
 
 - **Asked by the user:** build everything in the feature and usability review (fourth part).
 - **One switch per kind of message.** "Muninn writes first" now opens three switches of its own: the morning plan, the evening check-in and "How did it go?" after appointments. The Sunday weekly review (already sent at 6 PM) gets a switch too. Settings `talk_morning_on`, `talk_evening_on`, `talk_followup_on` and `review_push`, all on by default, so nothing changes until the user turns one off. The cron checks each before running that job. (Quiet hours, the daily limit, the daily suggestion and the calendar heads-up already had their own settings.)
 - **Why was this sent?** Each entry in What's new says why in a few words and where to turn it down ("Evening check-in on what's still open from today. Turn off in Settings, Muninn writes first."), from the notification's tag (`whyFor` in `inboxroute.ts`).
 - **Accessibility.** The item screen's tap-to-edit values are buttons for screen readers and keyboards (Enter or Space), with labels; sheets have a Close button; a focus ring shows for keyboard and Switch Control users (`:focus-visible`, never on touch); animations and transitions stop when the phone asks for reduced motion.
-- **Not in this change:** a units and clock setting builds on `worker/core/units.ts` from the open audit PR, so it follows once that is merged.
+- **Not in this change:** a units and clock setting builds on `worker/core/units.ts` from the audit PR, so it comes in its own change.
 - **Cost:** none.
 
 ## 2026-12-14: a calmer Today, a page per person, and a first-run guide
@@ -39,6 +47,35 @@
 - **Plain words.** Memory shows "Shoe size" instead of `shoe_size`, "You told me" instead of `told`, and habits as sentences ("You usually run errands on Saturday") instead of JSON, never raw data even for a habit it doesn't know. The first-run screen no longer mentions `wrangler`. Settings: "Download my data"; system status and AI costs are folded under Advanced. Life's examples are general ones.
 - **Voice in the phone's language** instead of always US English.
 - **Cost:** none. Search uses no model; the meaning part is one Workers AI embedding (free tier) per pause in typing.
+
+
+## 2026-12-11: full audit, and the fixes
+
+- **Asked by the user:** a pass on the whole app for bugs, then fix them. Reviewed `main` at 0e5d1f6 (527 tests, lint, typecheck and build green before). Everything below has a test unless it says otherwise.
+- **A note could be saved twice, or block the phone's queue for good.**
+  - Leaving the app while Muninn was thinking cut the request on the phone but not on the server. The phone then saved the same message again as a note. The message now keeps one id whichever way it goes in (`sendChat` and `capture` share `client_id`), and the capture route recognises a message the conversation already has (`duplicateOf` in `routes/capture.ts`).
+  - A queued note that had been added to an existing item ("bought the necklace") failed on its resend with a 500, every time, so it stayed "waiting" and held back every note behind it. The duplicate check only looked for an item made by that note; it now looks at the note itself, and two sends racing each other are caught the same way.
+- **The conversation could get stuck or lose a reply.** A turn that failed outside the model call (a database hiccup) left the message without an answer, and a resend was told "still working" forever. Every message now gets a reply; a message whose first try died is answered on the resend (after 2 minutes, and without running its tools twice).
+- **Undo in the conversation.** "Done" and "Snoozed" cards undid the item's latest action, whatever it was (so undoing an old snooze could reopen something marked done since), and stopped working after 10 minutes while the card promised 30. The card now only takes back its own change, for 30 minutes, and the Undo button disappears when it can no longer work. Undoing a note that had moved an item also puts its "prepare 7 days before" reminders back on the old day.
+- **"Remember" refused ordinary facts.** The secret filter matched letters inside words: `shipping_address`, `opinion_on_...`, `pref_camping` (pin), `passport_expiry` (pass) were refused as passwords. It now matches whole parts of the key; passwords, PINs, card and account numbers are still refused.
+- **Monthly items drifted off the 31st.** "Rent on the 31st every month" landed on 28 February and then stayed on the 28th for good, because the day was read back from the item's current date. An item that repeats monthly or yearly from the 29th, 30th or 31st now carries the day in its rule (`pinMonthDay`). Items created before this keep their current day: edit the date once to fix one.
+- **A snooze outlived a new date.** Editing an item's date left an earlier snooze in place, so the reminder for the new time stayed silent until the snooze ran out. A new date now ends the snooze, as moving it by chat already did.
+- **Reminders kept a person's old name** after a rename ("Em's birthday in 7 days"). Renaming now rebuilds that person's date reminders and item reminders.
+- **Fahrenheit and 12-hour times, everywhere.** The weather suggestion said "lows average 3°C" to a US user while the morning message used °F, and the summary and event heads-ups wrote "15:00" while cards wrote "3:00 PM". One rule now (`core/units.ts`): US style when the currency is USD (the default), metric and 24h otherwise. The assistant gets the day's weather already in the user's unit. In the app, item dates use the phone's own locale ("Fri, Dec 11, 3:00 PM"), like the plan and calendar screens already did, instead of British formats.
+- **Editing "When" dropped the time.** Changing only the day of a timed item turned it into an all-day one, and a typed time was read in the phone's zone instead of the zone Muninn is set to. The time is kept and read in Muninn's zone.
+- **Smaller ones:** a summary backlog of more than 100 messages could never be marked done (D1 takes 100 values per statement) and was paid for again on every turn, now done in chunks; hourly housekeeping failing no longer skips calendar sync and search upkeep in that run; a question asked while search is down gets an answer instead of an error; a row no longer stays ticked after a failed or undone "done", or when a repeating item rolls on; a voice recording is no longer cut by the previous recording's one-minute timer; a saved link that is not a web address no longer breaks the item screen; a screen that fails to draw shows "Reload Muninn" instead of a blank page (not unit-tested: app-only); a malformed passkey id returns 400, not 500.
+- **Docs:** the password comment said 12+ characters (the rule is 8+, mixed); ARCHITECTURE said pushes carry no item text (they do by default, end-to-end encrypted, with a switch).
+- **Left as they are, on purpose:** seasonal rules of thumb in Celsius thresholds (winter tires at 7°C) are a product choice; receipt photos still need the R2 bucket; the reply to a resent message is found by order, not by a link to its message (fine for one user). Still open from the 2026-12-04 audit: single user, App Store requirements.
+- **Cost:** none. No new model calls; two fixes remove wasted ones (the duplicate parse, the repeated summary).
+## 2026-12-10: feels like an app, not a web page
+
+- **Asked by the user:** no zooming and no moving the page around like a web page does; it needs to feel like an app.
+- **No zoom:** the viewport forbids it (`maximum-scale=1, user-scalable=no`), `touch-action: pan-x pan-y` on the page turns off pinch and double-tap zoom, and since some iOS versions ignore `user-scalable=no`, `appfeel.ts` also cancels WebKit's pinch gestures and two-finger moves. Every text field stays at 16px or more, so iOS never zooms in on focus (a test checks it).
+- **The page never moves:** the document no longer scrolls. Only `.scroller` (everything between the top bar and the tab bar) does, with its own iOS bounce at the ends, and nothing can slide sideways. The top bar is part of the frame now instead of sticky; the large title still scrolls away with the content, as on iOS. The window going back to 0 after the keyboard closes keeps the tab bar on the bottom.
+- **Navigation like a native stack:** a screen you open starts at the top; going back lands where you were; each tab keeps its place; tapping the tab you are on scrolls it to the top.
+- **No web gestures on the interface:** long-press no longer selects labels and buttons or pops up link previews. Text you would copy (fields, chat replies, notes, codes) is still selectable. Open sheets hold the screen behind them still (a counted lock, so nested sheets release in order). The chat scrolls its own panel to the newest message instead of `scrollIntoView`, which could shift the frame behind it.
+- **Still zoomable on purpose:** a photo or receipt opens in its own viewer (unchanged), where pinch works.
+- **Cost:** none.
 
 ## 2026-12-08: move anything to any day by saying it
 

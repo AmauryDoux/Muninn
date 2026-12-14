@@ -7,7 +7,7 @@
 // ("" for no text, "none" in enums, -1 for no number, [] for no list) and keeps only two unions:
 // the top-level capture and recall objects. `toParseOutput` restores nulls for the rest of the code.
 import { z } from "zod";
-import { SUBTYPES } from "./categories";
+import { ALL_SUBTYPES, SUBTYPES } from "./categories";
 import type { CaptureOut, ParseOutput, RecallOut } from "./schema";
 
 const Mention = z.object({
@@ -213,7 +213,7 @@ export function toParseOutput(w: WireParse): ParseOutput {
         scheduled: time(r.scheduled),
         status: r.status,
         kind: r.kind,
-        subtype: (SUBTYPES as readonly string[]).includes(r.subtype) ? r.subtype : "any",
+        subtype: (ALL_SUBTYPES as readonly string[]).includes(r.subtype) ? r.subtype : "any",
         topic: str(r.topic),
       }
     : null;

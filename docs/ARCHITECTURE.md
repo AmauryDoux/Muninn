@@ -29,7 +29,7 @@ Worker ──▶ D1 (encrypted columns) · Workers AI (embeddings, Whisper) · A
 - **Text from other people is untrusted.** Calendar event titles and locations reach the conversation model only through `get_calendar`, stripped of tags and control characters and labelled untrusted. While such text is in the recent window, every write the model attempts becomes a proposal the user confirms with a tap (`needsConfirmation` in `worker/core/chat.ts`). Replies are shown as plain text, never HTML or markdown, so there is no channel to load a URL.
 - **Model output is data.** Every response is validated against a Zod schema (structured outputs); unknown ids are dropped.
 - **Encrypted at the application layer:** note text, titles, details, attributes, people's names and aliases, fact values, cached briefs. AES-256-GCM, random IV, `table:id:column` as associated data. Not encrypted: ids, times, status, kind, relation, fact keys, place hints, event metadata.
-- **Push payloads carry no item text** ("Reminder: 2 items due").
+- **Push payloads are end-to-end encrypted to the device** (RFC 8291), so Apple and Google relay them unread. They carry item titles by default; with Settings → "Show what is due in notifications" off (`push_titles` = 0) they carry counts only ("Reminder: 2 items due").
 - **Sensitive screens** (What I know, export, deletes, new passkeys, password change) need a passkey or password check within 5 minutes.
 
 ## API

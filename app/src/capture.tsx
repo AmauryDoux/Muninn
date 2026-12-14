@@ -1,9 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api, capture, isRetryable, sendChat, type ChatAction, type ChatMessage, type Item, type Person } from "./api";
 import { errText } from "./auth";
-import { localDate, when } from "./fmt";
+import { localDate, localTime, when, zonedInstant } from "./fmt";
 import { Icon } from "./icons";
 import { Disclaimer, PersonInput, haptic } from "./ui";
+import { DraftCard } from "./draftcard";
 import { QuickAdd } from "./quickadd";
 import { EXAMPLES } from "./welcome";
 
@@ -47,7 +48,6 @@ export function CaptureBox({ onCaptured, people }: { onCaptured: () => void; peo
   const panel = useRef<HTMLDivElement | null>(null);
   const form = useRef<HTMLFormElement | null>(null);
   const area = useRef<HTMLTextAreaElement | null>(null);
-  const end = useRef<HTMLDivElement | null>(null);
   const close = useCallback(() => {
     setOpen(false);
     setNotice("");
@@ -109,7 +109,8 @@ export function CaptureBox({ onCaptured, people }: { onCaptured: () => void; peo
 
   // Newest message in view.
   useEffect(() => {
-    if (open) end.current?.scrollIntoView({ block: "end" });
+    // Scrolls the chat only; scrollIntoView could also shift the app shell behind it.
+    if (open && panel.current) panel.current.scrollTop = panel.current.scrollHeight;
   }, [open, msgs, busy]);
 
   // Dismiss: a tap anywhere outside the sheet and the composer, or Escape. The tap still reaches what it was on.
@@ -146,17 +147,26 @@ export function CaptureBox({ onCaptured, people }: { onCaptured: () => void; peo
     setText("");
     if (area.current) area.current.style.height = "";
     setSource("text");
+    // One id for this message, whichever way it ends up going in. Leaving the app while Muninn is thinking cuts the
+    // request on the phone but not on the server: without the shared id the message would be saved a second time
+    // as a note.
+    const clientId = crypto.randomUUID();
     try {
-      const r = await sendChat(v);
+      const r = await sendChat(v, clientId);
       setMsgs((m) => [...(m ?? []).filter((x) => x.id !== local.id), r.user, r.reply]);
       if (r.reply.meta?.actions.some((a) => a.status === "done")) onCaptured();
     } catch (e) {
       setMsgs((m) => (m ?? []).filter((x) => x.id !== local.id));
       if (isRetryable(e)) {
         // Offline or the server is struggling: keep it as a note on this phone, sent by itself later.
-        const q = await capture(v, src);
+        const q = await capture(v, src, clientId);
         if (q.type === "queued") setNotice(`Couldn't reach Muninn. "${v.length > 60 ? `${v.slice(0, 60)}…` : v}" is saved on this phone and goes in as a note when you're back online.`);
-        else {
+        else if (q.type === "capture" && q.in_chat) {
+          // The conversation did get it: show what it answered (or is about to).
+          setNotice("The connection dropped, but Muninn got your message.");
+          await load();
+          onCaptured();
+        } else {
           setNotice("Saved as a note.");
           onCaptured();
         }
@@ -220,8 +230,9 @@ export function CaptureBox({ onCaptured, people }: { onCaptured: () => void; peo
     };
     mr.start();
     setListening("record");
-    rec.current = { stop: () => mr.state !== "inactive" && mr.stop() };
-    setTimeout(() => rec.current?.stop(), 60_000); // one minute max
+    const mine = { stop: () => mr.state !== "inactive" && mr.stop() };
+    rec.current = mine;
+    setTimeout(() => mine.stop(), 60_000); // one minute max, for this recording only
   }
 
   function mic() {
@@ -322,7 +333,6 @@ export function CaptureBox({ onCaptured, people }: { onCaptured: () => void; peo
           )}
           {notice && <p className="muted small">{notice}</p>}
           {err && <p className="error">{err}</p>}
-          <div ref={end} />
         </div>
       )}
       <form
@@ -402,7 +412,8 @@ function Bubble({ m, onAction, onChanged, onNavigate }: { m: ChatMessage; onActi
           </p>
         )}
       </div>
-      {meta?.actions.map((a) => <ActionCard key={a.id} a={a} onAction={onAction} onChanged={onChanged} onNavigate={onNavigate} />)}
+      {meta?.actions.map((a) => <ActionCard key={a.id} a={a} at={m.created_at} onAction={onAction} onChanged={onChanged} onNavigate={onNavigate} />)}
+      {meta?.drafts?.map((d, i) => <DraftCard key={i} d={d} />)}
       {!!meta?.items.length && (
         <ul className="list cited">
           {meta.items.map((i) => (
@@ -423,7 +434,13 @@ function Bubble({ m, onAction, onChanged, onNavigate }: { m: ChatMessage; onActi
 }
 
 /** What the assistant did or wants to do: built by the server from what really happened, never the model's words. */
-function ActionCard({ a, onAction, onChanged, onNavigate }: { a: ChatAction; onAction: (a: ChatAction) => void; onChanged: () => void; onNavigate: () => void }) {
+/** The server takes an undo for 30 minutes; after that the button would only answer "Too late". */
+const UNDO_MS = 30 * 60_000;
+
+function ActionCard({ a, at, onAction, onChanged, onNavigate }: { a: ChatAction; at: string; onAction: (a: ChatAction) => void; onChanged: () => void; onNavigate: () => void }) {
+  // Confirmed in this session: the 30 minutes start at the tap, not at the message.
+  const [doneAt, setDoneAt] = useState<number | null>(null);
+  const canUndo = Date.now() - (doneAt ?? new Date(at).getTime()) < UNDO_MS;
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState("");
   const [answer, setAnswer] = useState("");
@@ -434,6 +451,7 @@ function ActionCard({ a, onAction, onChanged, onNavigate }: { a: ChatAction; onA
     try {
       const r = await api<{ action: ChatAction }>(`/api/chat/actions/${a.id}`, { body: { op: name } });
       onAction(r.action);
+      if (name === "confirm" && r.action.status === "done") setDoneAt(Date.now());
       if (r.action.status === "done" || r.action.status === "undone") onChanged();
       if (r.action.error) setErr(r.action.error);
     } catch (e) {
@@ -505,9 +523,11 @@ function ActionCard({ a, onAction, onChanged, onNavigate }: { a: ChatAction; onA
               Edit
             </a>
           )}
-          <button className="btn ghost small" disabled={busy} onClick={() => op("undo")}>
-            Undo
-          </button>
+          {canUndo && (
+            <button className="btn ghost small" disabled={busy} onClick={() => op("undo")}>
+              Undo
+            </button>
+          )}
         </div>
       )}
       {a.status === "done" && a.question && !answered && (
@@ -552,7 +572,8 @@ export function WhenEdit({ item, onSave }: { item: Item; onSave: (b: Record<stri
   const end = item.window_end ? localDate(new Date(new Date(item.window_end).getTime() - 1).toISOString()) : start;
   const [s, setS] = useState(start);
   const [e, setE] = useState(end);
-  const [t, setT] = useState("");
+  // An item with a time keeps it: changing only the day of "Dentist, 3:00 PM" must not turn it into an all-day item.
+  const [t, setT] = useState(item.due_at ? localTime(item.due_at) : "");
   return (
     <form
       className="edit when"
@@ -560,9 +581,8 @@ export function WhenEdit({ item, onSave }: { item: Item; onSave: (b: Record<stri
         ev.preventDefault();
         if (!s) return onSave({ start_date: null });
         if (t) {
-          // Build the instant in the browser's zone; the server stores UTC.
-          const d = new Date(`${s}T${t}:00`);
-          return onSave({ due_at: d.toISOString() });
+          // The instant in the zone Muninn is set to (not always the phone's); the server stores UTC.
+          return onSave({ due_at: zonedInstant(s, t).toISOString() });
         }
         onSave({ start_date: s, end_date: e && e >= s ? e : s });
       }}

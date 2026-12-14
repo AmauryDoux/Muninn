@@ -1,6 +1,6 @@
 // The only shapes the model may return. Everything is validated before code acts on it.
 import { z } from "zod";
-import { SUBTYPES } from "./categories";
+import { ALL_SUBTYPES, SUBTYPES } from "./categories";
 
 export const PersonMentionSchema = z.object({
   mention: z.string().describe("How the person was referred to, as written: 'wife', 'Emma', 'my daughter'."),
@@ -97,7 +97,7 @@ export const RecallSchema = z.object({
   scheduled: TimeRefSchema.describe("When the item is due/scheduled. type=none if not asked."),
   status: z.enum(["open", "done", "dropped", "any"]),
   kind: z.enum(["task", "note", "fact", "event", "any"]),
-  subtype: z.enum(["any", ...SUBTYPES]).describe("Category asked about ('who owes me money' = debt, 'my ideas this week' = idea), else any."),
+  subtype: z.enum(["any", ...ALL_SUBTYPES]).describe("Category asked about ('who owes me money' = debt, 'my ideas this week' = idea), else any."),
   topic: z.string().nullable().describe("The subject being asked about, for semantic search, e.g. 'my car'."),
 });
 

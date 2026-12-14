@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { api, flushQueue, queuedCount, setAuthHandlers, type Item, type Person, type Tip } from "./api";
 import { Login, Reauth, Setup, errText, registerPasskey } from "./auth";
 import { DayCard, MonthView, type DaySummary } from "./calendar";
@@ -22,6 +22,7 @@ import { ListScreen, ListsScreen } from "./lists";
 import { PersonScreen } from "./person";
 import { Welcome } from "./welcome";
 import { routeFor, unreadLabel } from "./inboxroute";
+import { scroller, scrollToTop } from "./shell";
 
 interface Status {
   setup_done: boolean;
@@ -221,6 +222,25 @@ function Main({ hasPasskey, onSignedOut, onPasskeyAdded }: { hasPasskey: boolean
     loadBrief();
   };
 
+  // Like a native navigation stack: a screen you open starts at the top, and going back lands where you were.
+  const screen = sub ? `${sub.kind}:${sub.id}` : tab;
+  const scrollPos = useRef(new Map<string, number>());
+  const current = useRef(screen);
+  useEffect(() => {
+    const el = scroller();
+    if (!el) return;
+    const on = () => scrollPos.current.set(current.current, el.scrollTop);
+    el.addEventListener("scroll", on, { passive: true });
+    return () => el.removeEventListener("scroll", on);
+  }, []);
+  const isSub = !!sub;
+  useLayoutEffect(() => {
+    if (current.current === screen) return;
+    current.current = screen;
+    const el = scroller();
+    if (el) el.scrollTop = isSub ? 0 : (scrollPos.current.get(screen) ?? 0);
+  }, [screen, isSub]);
+
   const counts = { overdue: brief?.overdue.length ?? 0, today: brief?.today.length ?? 0 };
   const titles: Record<Tab, string> = { home: greeting(), upcoming: "Calendar", life: "Life", know: "Memory", settings: "Settings" };
   const showComposer = !sub && (tab === "home" || tab === "upcoming" || tab === "life");
@@ -243,95 +263,99 @@ function Main({ hasPasskey, onSignedOut, onPasskeyAdded }: { hasPasskey: boolean
           </button>
         </div>
       </header>
-      {/* The large title scrolls with the page, like iOS; only the slim bar above stays, on a solid background. */}
-      {!sub && (
-        <div className="titlebar">
-          <h1 className="largetitle">{titles[tab]}</h1>
-          {tab === "home" && !brief?.day && <p className="subtitle">{now.toLocaleDateString(undefined, { weekday: "long", day: "numeric", month: "long" })}</p>}
-        </div>
-      )}
-      <main className={showComposer ? "" : "no-composer"}>
-        {sub?.kind === "item" ? (
-          <ItemDetail id={sub.id} people={people} onBack={back} />
-        ) : sub?.kind === "life" ? (
-          <CategoryScreen subtype={sub.id} people={people} onBack={back} />
-        ) : sub?.kind === "thing" ? (
-          <ThingDetail id={sub.id} onBack={back} />
-        ) : sub?.kind === "things" ? (
-          <ThingsScreen onBack={back} />
-        ) : sub?.kind === "digest" ? (
-          <Digest onBack={back} />
-        ) : sub?.kind === "inbox" ? (
-          <InboxScreen
-            onBack={back}
-            onSeen={clearUnread}
-            onOpen={(url) => {
-              if (/[?&]view=chat\b/.test(url)) {
-                setTab("home");
-                history.replaceState(null, "", location.pathname + location.search);
-                dispatchEvent(new HashChangeEvent("hashchange"));
-                setTimeout(() => dispatchEvent(new Event("muninn:chat")), 0);
-                return;
-              }
-              const r = routeFor(url);
-              setTab(r.tab);
-              // Replace the list in history so Back from the item returns to where you were before it.
-              history.replaceState(null, "", location.pathname + location.search + r.hash);
-              dispatchEvent(new HashChangeEvent("hashchange"));
-            }}
-          />
-        ) : sub?.kind === "lists" ? (
-          <ListsScreen onBack={back} />
-        ) : sub?.kind === "list" ? (
-          <ListScreen key={sub.id} id={sub.id} onBack={back} />
-        ) : sub?.kind === "search" ? (
-          <SearchScreen onBack={back} onPerson={(id) => (location.hash = `#/person/${id}`)} />
-        ) : sub?.kind === "person" ? (
-          <PersonScreen key={sub.id} id={sub.id} onBack={back} />
-        ) : sub?.kind === "plan" ? (
-          <PlanScreen key={sub.id} date={sub.id} onBack={back} />
-        ) : sub?.kind === "review" ? (
-          <ReviewScreen onBack={back} />
-        ) : (
-          <>
-            {tab === "home" && (
-              <>
-                {/* One notice at a time, most urgent first, so Today starts with your day rather than a stack of banners. */}
-                {tzOffer ? (
-                  <TzBanner
-                    zone={tzOffer.zone}
-                    saved={tzOffer.saved}
-                    onDone={() => {
-                      setTzOffer(null);
-                      loadItems();
-                      loadBrief();
-                    }}
-                  />
-                ) : !hasPasskey ? (
-                  <PasskeyNudge onAdded={onPasskeyAdded} />
-                ) : (
-                  vapid !== undefined && <PushBanner vapid={vapid} />
-                )}
-                <Welcome people={people} itemCount={items.length} onChange={() => (loadPeople(), loadItems())} />
-                {brief && <DayCard day={brief.day} summary={brief.summary} counts={counts} updating={brief.updating ?? false} />}
-                <PlanCard refresh={planTick} />
-                {brief && <Tips tips={brief.tips} onChange={loadBrief} />}
-                <OpenList
-                  items={items}
-                  onChange={() => (loadItems(), loadBrief())}
-                  only={["overdue", "today", "anytime"]}
-                  cap={{ anytime: 5 }}
-                  emptyText="Nothing due. Tell me what's on your mind."
-                />
-              </>
-            )}
-            {tab === "upcoming" && <CalendarTab items={items} onChange={loadItems} />}
-            {tab === "life" && <LifeHome />}
-            {tab === "know" && <Know onPeopleChanged={loadPeople} />}
-            {tab === "settings" && <Settings onSignedOut={onSignedOut} />}
-          </>
+
+      {/* Only this area scrolls, like an iOS app: the bar above and the tab bar below never move. The large title
+          scrolls with the content, like iOS. */}
+      <div className="scroller">
+        {!sub && (
+          <div className="titlebar">
+            <h1 className="largetitle">{titles[tab]}</h1>
+            {tab === "home" && !brief?.day && <p className="subtitle">{now.toLocaleDateString(undefined, { weekday: "long", day: "numeric", month: "long" })}</p>}
+          </div>
         )}
-      </main>
+        <main className={showComposer ? "" : "no-composer"}>
+          {sub?.kind === "item" ? (
+            <ItemDetail id={sub.id} people={people} onBack={back} />
+          ) : sub?.kind === "life" ? (
+            <CategoryScreen subtype={sub.id} people={people} onBack={back} />
+          ) : sub?.kind === "thing" ? (
+            <ThingDetail id={sub.id} onBack={back} />
+          ) : sub?.kind === "things" ? (
+            <ThingsScreen onBack={back} />
+          ) : sub?.kind === "digest" ? (
+            <Digest onBack={back} />
+          ) : sub?.kind === "inbox" ? (
+            <InboxScreen
+              onBack={back}
+              onSeen={clearUnread}
+              onOpen={(url) => {
+                if (/[?&]view=chat\b/.test(url)) {
+                  setTab("home");
+                  history.replaceState(null, "", location.pathname + location.search);
+                  dispatchEvent(new HashChangeEvent("hashchange"));
+                  setTimeout(() => dispatchEvent(new Event("muninn:chat")), 0);
+                  return;
+                }
+                const r = routeFor(url);
+                setTab(r.tab);
+                // Replace the list in history so Back from the item returns to where you were before it.
+                history.replaceState(null, "", location.pathname + location.search + r.hash);
+                dispatchEvent(new HashChangeEvent("hashchange"));
+              }}
+            />
+          ) : sub?.kind === "lists" ? (
+            <ListsScreen onBack={back} />
+          ) : sub?.kind === "list" ? (
+            <ListScreen key={sub.id} id={sub.id} onBack={back} />
+          ) : sub?.kind === "search" ? (
+            <SearchScreen onBack={back} onPerson={(id) => (location.hash = `#/person/${id}`)} />
+          ) : sub?.kind === "person" ? (
+            <PersonScreen key={sub.id} id={sub.id} onBack={back} />
+          ) : sub?.kind === "plan" ? (
+            <PlanScreen key={sub.id} date={sub.id} onBack={back} />
+          ) : sub?.kind === "review" ? (
+            <ReviewScreen onBack={back} />
+          ) : (
+            <>
+              {tab === "home" && (
+                <>
+                  {/* One notice at a time, most urgent first, so Today starts with your day rather than a stack of banners. */}
+                  {tzOffer ? (
+                    <TzBanner
+                      zone={tzOffer.zone}
+                      saved={tzOffer.saved}
+                      onDone={() => {
+                        setTzOffer(null);
+                        loadItems();
+                        loadBrief();
+                      }}
+                    />
+                  ) : !hasPasskey ? (
+                    <PasskeyNudge onAdded={onPasskeyAdded} />
+                  ) : (
+                    vapid !== undefined && <PushBanner vapid={vapid} />
+                  )}
+                  <Welcome people={people} itemCount={items.length} onChange={() => (loadPeople(), loadItems())} />
+                  {brief && <DayCard day={brief.day} summary={brief.summary} counts={counts} updating={brief.updating ?? false} />}
+                  <PlanCard refresh={planTick} />
+                  {brief && <Tips tips={brief.tips} onChange={loadBrief} />}
+                  <OpenList
+                    items={items}
+                    onChange={() => (loadItems(), loadBrief())}
+                    only={["overdue", "today", "anytime"]}
+                    cap={{ anytime: 5 }}
+                    emptyText="Nothing due. Tell me what's on your mind."
+                  />
+                </>
+              )}
+              {tab === "upcoming" && <CalendarTab items={items} onChange={loadItems} />}
+              {tab === "life" && <LifeHome />}
+              {tab === "know" && <Know onPeopleChanged={loadPeople} />}
+              {tab === "settings" && <Settings onSignedOut={onSignedOut} />}
+            </>
+          )}
+        </main>
+      </div>
       {showComposer && (
         <CaptureBox
           people={people}
@@ -352,8 +376,9 @@ function Main({ hasPasskey, onSignedOut, onPasskeyAdded }: { hasPasskey: boolean
             aria-current={tab === t && !sub ? "page" : undefined}
             onClick={() => {
               if (sub) location.hash = "";
+              // Tapping the tab you are on scrolls it to the top, as on iOS; another tab opens where you left it.
+              if (tab === t && !sub) scrollToTop();
               setTab(t);
-              scrollTo({ top: 0, behavior: "smooth" });
             }}
           >
             <Icon name={icon} size={24} />
