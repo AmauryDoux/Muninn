@@ -5,6 +5,7 @@ import { localDate, when } from "./fmt";
 import { Icon } from "./icons";
 import { Disclaimer, PersonInput, haptic } from "./ui";
 import { QuickAdd } from "./quickadd";
+import { EXAMPLES } from "./welcome";
 
 type SR = {
   lang: string;
@@ -81,6 +82,21 @@ export function CaptureBox({ onCaptured, people }: { onCaptured: () => void; peo
     window.addEventListener("muninn:chat", open);
     return () => window.removeEventListener("muninn:chat", open);
   }, [load]);
+
+  // A tapped example ("Emma's birthday is March 3"): into the box, ready to send or change.
+  useEffect(() => {
+    const on = (e: Event) => {
+      const t = (e as CustomEvent<string>).detail;
+      if (typeof t !== "string") return;
+      setText(t);
+      setSource("text");
+      setOpen(true);
+      if (msgs === null) void load();
+      setTimeout(() => area.current?.focus(), 0);
+    };
+    window.addEventListener("muninn:say", on);
+    return () => window.removeEventListener("muninn:say", on);
+  }, [msgs, load]);
 
   // The sheet sits just above the composer, whatever height the composer has grown to.
   useEffect(() => {
@@ -282,7 +298,18 @@ export function CaptureBox({ onCaptured, people }: { onCaptured: () => void; peo
             </button>
           )}
           {msgs === null && !err && <p className="muted small center">Loading…</p>}
-          {msgs?.length === 0 && !busy && <p className="muted small center">Tell me something to remember, or ask me anything about your life.</p>}
+          {msgs?.length === 0 && !busy && (
+            <>
+              <p className="muted small center">Tell me something to remember, or ask me anything about your life. For example:</p>
+              <div className="chips center-chips">
+                {EXAMPLES.map((x) => (
+                  <button key={x} type="button" className="chip" onClick={() => (setText(x), area.current?.focus())}>
+                    {x}
+                  </button>
+                ))}
+              </div>
+            </>
+          )}
           {msgs?.map((m) => (
             <Bubble key={m.id} m={m} onAction={(a) => replaceAction(m.id, a)} onChanged={onCaptured} onNavigate={close} />
           ))}
