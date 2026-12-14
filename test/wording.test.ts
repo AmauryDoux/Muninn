@@ -1,6 +1,6 @@
 // Memory speaks plainly: labels, sources and habits as sentences, never raw keys or JSON.
 import { describe, expect, it } from "vitest";
-import { factLabel, patternText, sourceLabel } from "../app/src/know";
+import { factLabel, patternText, sourceLabel } from "../app/src/knowtext";
 
 describe("plain wording on the Memory screen", () => {
   it("turns keys into labels", () => {
