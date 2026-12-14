@@ -149,9 +149,11 @@ export type CaptureResult =
 
 export interface ChatAction {
   id: string;
-  tool: "save_note" | "update_item" | "move_item" | "remember" | "add_to_calendar" | "move_event";
+  tool: "save_note" | "update_item" | "move_item" | "remember" | "add_to_list" | "add_to_calendar" | "move_event";
   status: "pending" | "done" | "undone" | "dismissed" | "failed";
   label: string;
+  /** add_to_list: the list it went on. */
+  list_id?: string;
   reason?: string;
   item?: Item | null;
   also?: Item[];

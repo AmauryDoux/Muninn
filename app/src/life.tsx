@@ -6,6 +6,7 @@ import { api, type Item, type Person } from "./api";
 import { errText } from "./auth";
 import { Icon } from "./icons";
 import { AttrsForm, ItemList } from "./items";
+import { ListCards, type ListSummary } from "./lists";
 import { Back, Empty, PersonInput, SectionH, Sheet, peopleChanged } from "./ui";
 
 interface Summary {
@@ -20,15 +21,29 @@ const MON = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct
 
 export function LifeHome() {
   const [s, setS] = useState<Summary | null>(null);
+  const [lists, setLists] = useState<ListSummary[]>([]);
   const [err, setErr] = useState("");
   useEffect(() => {
     api<Summary>("/api/life")
       .then(setS)
       .catch((e) => setErr(errText(e)));
+    api<{ lists: ListSummary[] }>("/api/lists")
+      .then((r) => setLists(r.lists))
+      .catch(() => {});
   }, []);
   if (!s) return <p className="muted center">{err || "Loading…"}</p>;
   return (
     <>
+      <SectionH
+        action={
+          <a className="btn ghost small" href="#/lists">
+            {lists.length ? "All lists" : "New list"}
+          </a>
+        }
+      >
+        Lists
+      </SectionH>
+      {lists.length ? <ListCards lists={lists.slice(0, 4)} /> : <p className="muted small">Groceries, packing, anything. Say "add eggs to the grocery list" or tap New list.</p>}
       <SectionH>Coming up</SectionH>
       {s.dates.length ? (
         <div className="dates">

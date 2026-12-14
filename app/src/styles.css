@@ -584,3 +584,10 @@ ol.steps {
 .advanced > summary::-webkit-details-marker { display: none; }
 .advanced > summary::before { content: "›"; display: inline-block; margin-right: 8px; transition: transform 0.2s; }
 .advanced[open] > summary::before { transform: rotate(90deg); }
+
+/* Lists and steps */
+form.add-entry { flex-wrap: wrap; margin: 8px 0 12px; }
+form.add-entry .full { flex-basis: 100%; margin: 0; }
+.entries .irow.done .title { text-decoration: line-through; color: var(--faint); }
+.entries form.row { flex-direction: row; align-items: center; gap: 8px; }
+.grow { flex: 1; min-width: 0; }
