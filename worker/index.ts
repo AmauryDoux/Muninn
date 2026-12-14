@@ -40,6 +40,7 @@ import {
   listThings,
   patchLifeItem,
   patchThing,
+  personOverview,
   postTip,
   upcoming,
 } from "./routes/life";
@@ -169,6 +170,10 @@ async function api(req: Request, env: Env, ctx?: ExecutionContext): Promise<Resp
       requireFresh(session);
       return deletePerson(repo, mm[1], rs.tz);
     }
+  }
+  if ((mm = path.match(new RegExp(`^/api/people/${ID}/overview$`))) && m === "GET") {
+    requireFresh(session);
+    return personOverview(repo, mm[1], rs.tz);
   }
   if ((mm = path.match(new RegExp(`^/api/people/${ID}/merge$`))) && m === "POST") return mergePerson(repo, req, mm[1], rs.tz);
   if (path === "/api/facts" && m === "POST") return addFact(repo, req, rs.tz);

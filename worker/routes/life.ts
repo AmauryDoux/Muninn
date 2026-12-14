@@ -355,3 +355,42 @@ export async function ideasDigest(repo: Repo, url: URL, tz: string): Promise<Res
     groups: groups.map((g) => g.map((id) => byId.get(id)).filter(Boolean)),
   });
 }
+
+/**
+ * Everything about one person on one page: their dates (next 366 days), what's open for or from them, gift ideas,
+ * what you owe each other, and what you know about them. Facts need the fresh check, like the Memory screen.
+ */
+export async function personOverview(repo: Repo, id: string, tz: string): Promise<Response> {
+  const person = (await repo.people()).find((p) => p.id === id);
+  if (!person) throw new HttpError(404, "not_found");
+  const { results: rows } = await repo.db
+    .prepare("SELECT * FROM items WHERE (for_person_id = ? OR requested_by_person_id = ?) AND status != 'dropped' ORDER BY (status = 'open') DESC, updated_at DESC LIMIT 200")
+    .bind(id, id)
+    .all<ItemRow>();
+  const views = await repo.itemViews(rows);
+  const open = views.filter((v) => v.status === "open");
+  const gifts = open.filter((v) => v.subtype === "gift_idea");
+  const debtRows = rows.filter((r) => r.subtype === "debt" && r.status === "open" && r.for_person_id === id);
+  const debtData = await Promise.all(debtRows.map(async (r) => ({ r, a: await readAttrs(repo, r) })));
+  const bal = balances(
+    debtData
+      .map(({ r, a }) => ({ person_id: r.for_person_id, direction: a.direction === "i_owe_them" ? ("i_owe_them" as const) : ("they_owe_me" as const), amount: attrMoney(a, "amount")!, open: true }))
+      .filter((d) => d.amount),
+  );
+  const { results: factRows } = await repo.db
+    .prepare("SELECT id, key, value_enc, source, created_at FROM facts WHERE subject_type = 'person' AND subject_id = ? AND active = 1 ORDER BY created_at DESC")
+    .bind(id)
+    .all<{ id: string; key: string; value_enc: string; source: string; created_at: string }>();
+  const facts = await Promise.all(
+    factRows.map(async (f) => ({ id: f.id, key: f.key, value: await repo.cipher.decrypt(f.value_enc, `facts:${f.id}:value`), source: f.source, created_at: f.created_at })),
+  );
+  return json({
+    person,
+    dates: (await upcomingDates(repo, tz, 366)).filter((d) => d.person_id === id),
+    open: open.filter((v) => v.subtype !== "gift_idea" && v.subtype !== "debt"),
+    gifts,
+    balances: bal.map((b) => ({ cur: b.cur, minor: b.minor, count: b.count })),
+    done: views.filter((v) => v.status === "done").slice(0, 10),
+    facts,
+  });
+}

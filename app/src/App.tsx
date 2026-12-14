@@ -19,6 +19,8 @@ import { PushBanner } from "./pushbanner";
 import { InboxScreen } from "./inbox";
 import { SearchScreen } from "./search";
 import { ListScreen, ListsScreen } from "./lists";
+import { PersonScreen } from "./person";
+import { Welcome } from "./welcome";
 import { routeFor, unreadLabel } from "./inboxroute";
 
 interface Status {
@@ -129,8 +131,6 @@ function Main({ hasPasskey, onSignedOut, onPasskeyAdded }: { hasPasskey: boolean
   );
   // Unread notifications: the bell's count and the Home Screen badge are the same number.
   const [unread, setUnread] = useState(0);
-  // A person picked in search: Memory opens scrolled to them.
-  const [focusPerson, setFocusPerson] = useState<string | null>(null);
   const loadUnread = useCallback(
     () =>
       api<{ unread: number }>("/api/inbox")
@@ -211,7 +211,7 @@ function Main({ hasPasskey, onSignedOut, onPasskeyAdded }: { hasPasskey: boolean
     };
   }, [loadItems, loadPeople, loadBrief, loadUnread, initial]);
 
-  const route = hash.match(/^#\/(item|life|thing|list)\/([0-9A-Za-z_]{2,40})$/);
+  const route = hash.match(/^#\/(item|life|thing|list|person)\/([0-9A-Za-z_]{2,40})$/);
   const planRoute = hash.match(/^#\/plan\/(today|\d{4}-\d{2}-\d{2})$/);
   const sub = planRoute ? { kind: "plan", id: planRoute[1] } : route ? { kind: route[1], id: route[2] } : hash === "#/things" ? { kind: "things", id: "" } : hash === "#/digest" ? { kind: "digest", id: "" } : hash === "#/review" ? { kind: "review", id: "" } : hash === "#/inbox" ? { kind: "inbox", id: "" } : hash === "#/search" ? { kind: "search", id: "" } : hash === "#/lists" ? { kind: "lists", id: "" } : null;
   const back = () => {
@@ -285,15 +285,9 @@ function Main({ hasPasskey, onSignedOut, onPasskeyAdded }: { hasPasskey: boolean
         ) : sub?.kind === "list" ? (
           <ListScreen key={sub.id} id={sub.id} onBack={back} />
         ) : sub?.kind === "search" ? (
-          <SearchScreen
-            onBack={back}
-            onPerson={(id) => {
-              setFocusPerson(id);
-              setTab("know");
-              history.replaceState(null, "", location.pathname + location.search);
-              dispatchEvent(new HashChangeEvent("hashchange"));
-            }}
-          />
+          <SearchScreen onBack={back} onPerson={(id) => (location.hash = `#/person/${id}`)} />
+        ) : sub?.kind === "person" ? (
+          <PersonScreen key={sub.id} id={sub.id} onBack={back} />
         ) : sub?.kind === "plan" ? (
           <PlanScreen key={sub.id} date={sub.id} onBack={back} />
         ) : sub?.kind === "review" ? (
@@ -302,9 +296,8 @@ function Main({ hasPasskey, onSignedOut, onPasskeyAdded }: { hasPasskey: boolean
           <>
             {tab === "home" && (
               <>
-                {!hasPasskey && <PasskeyNudge onAdded={onPasskeyAdded} />}
-                {vapid !== undefined && <PushBanner vapid={vapid} />}
-                {tzOffer && (
+                {/* One notice at a time, most urgent first, so Today starts with your day rather than a stack of banners. */}
+                {tzOffer ? (
                   <TzBanner
                     zone={tzOffer.zone}
                     saved={tzOffer.saved}
@@ -314,16 +307,27 @@ function Main({ hasPasskey, onSignedOut, onPasskeyAdded }: { hasPasskey: boolean
                       loadBrief();
                     }}
                   />
+                ) : !hasPasskey ? (
+                  <PasskeyNudge onAdded={onPasskeyAdded} />
+                ) : (
+                  vapid !== undefined && <PushBanner vapid={vapid} />
                 )}
+                <Welcome people={people} itemCount={items.length} onChange={() => (loadPeople(), loadItems())} />
                 {brief && <DayCard day={brief.day} summary={brief.summary} counts={counts} updating={brief.updating ?? false} />}
                 <PlanCard refresh={planTick} />
                 {brief && <Tips tips={brief.tips} onChange={loadBrief} />}
-                <OpenList items={items} onChange={() => (loadItems(), loadBrief())} only={["overdue", "today", "anytime"]} emptyText="Nothing due. Tell me what's on your mind." />
+                <OpenList
+                  items={items}
+                  onChange={() => (loadItems(), loadBrief())}
+                  only={["overdue", "today", "anytime"]}
+                  cap={{ anytime: 5 }}
+                  emptyText="Nothing due. Tell me what's on your mind."
+                />
               </>
             )}
             {tab === "upcoming" && <CalendarTab items={items} onChange={loadItems} />}
             {tab === "life" && <LifeHome />}
-            {tab === "know" && <Know onPeopleChanged={loadPeople} focus={focusPerson} onFocused={() => setFocusPerson(null)} />}
+            {tab === "know" && <Know onPeopleChanged={loadPeople} />}
             {tab === "settings" && <Settings onSignedOut={onSignedOut} />}
           </>
         )}

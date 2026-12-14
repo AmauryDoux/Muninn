@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { groupItems, type Bucket } from "../../worker/core/group";
 import { category, formatAttr, type Attrs } from "../../worker/core/categories";
 import { api, type Item, type Person } from "./api";
@@ -12,6 +12,9 @@ import { Attachments } from "./files";
 import { Steps } from "./lists";
 
 const LABELS: Record<Bucket, string> = { overdue: "Overdue", today: "Today", upcoming: "Coming up", anytime: "Anytime", snoozed: "Snoozed" };
+
+/** How far a row must be dragged sideways to count as a swipe, in pixels. */
+const SWIPE_AT = 80;
 
 export function iconFor(item: Pick<Item, "subtype" | "from_reminder" | "kind">): string {
   const c = category(item.subtype);
@@ -46,10 +49,40 @@ export function ItemRow({ item, onChange }: { item: Item; onChange: () => void }
       onChange();
     }
   }
+  // Swipe right to finish, left for snooze options, like Mail and Reminders. Only a clearly sideways drag counts,
+  // so scrolling the list still works.
+  const [dx, setDx] = useState(0);
+  const touch = useRef<{ x: number; y: number; side: boolean | null } | null>(null);
+  const canSwipe = item.status === "open";
+  const swipe = {
+    onTouchStart: (e: React.TouchEvent) => {
+      if (!canSwipe) return;
+      touch.current = { x: e.touches[0].clientX, y: e.touches[0].clientY, side: null };
+    },
+    onTouchMove: (e: React.TouchEvent) => {
+      const t = touch.current;
+      if (!t) return;
+      const mx = e.touches[0].clientX - t.x;
+      const my = e.touches[0].clientY - t.y;
+      if (t.side === null && Math.abs(mx) + Math.abs(my) > 10) t.side = Math.abs(mx) > Math.abs(my) * 1.5;
+      if (t.side) setDx(Math.max(-120, Math.min(120, mx)));
+    },
+    onTouchEnd: () => {
+      const d = dx;
+      touch.current = null;
+      setDx(0);
+      if (d > SWIPE_AT) void act("done");
+      else if (d < -SWIPE_AT) setMenu(true);
+    },
+  };
   const c = category(item.subtype);
   const w = when(item);
   return (
-    <li className={`irow ${done ? "done" : item.status}`}>
+    <li
+      className={`irow ${done ? "done" : item.status}${dx > SWIPE_AT ? " swipe-done" : dx < -SWIPE_AT ? " swipe-snooze" : ""}`}
+      style={dx ? { transform: `translateX(${dx}px)`, transition: "none" } : undefined}
+      {...swipe}
+    >
       {item.status === "open" ? (
         <button className={done ? "check done" : "check"} aria-label={item.recurrence ? "Done for now" : "Done"} onClick={() => act("done")}>
           <Icon name="check" size={16} />
@@ -163,7 +196,8 @@ export function ItemList({ items, onChange }: { items: Item[]; onChange: () => v
   );
 }
 
-export function OpenList({ items, onChange, only, emptyText }: { items: Item[]; onChange: () => void; only?: Bucket[]; emptyText?: string }) {
+export function OpenList({ items, onChange, only, emptyText, cap }: { items: Item[]; onChange: () => void; only?: Bucket[]; emptyText?: string; cap?: Partial<Record<Bucket, number>> }) {
+  const [all, setAll] = useState<Partial<Record<Bucket, boolean>>>({});
   const { start, end } = todayBounds();
   const g = groupItems(items, new Date(), start, end);
   const order: Bucket[] = only ?? ["overdue", "today", "upcoming", "anytime", "snoozed"];
@@ -176,7 +210,12 @@ export function OpenList({ items, onChange, only, emptyText }: { items: Item[]; 
           <SectionH count={g[b].length}>
             <span className={b === "overdue" ? "tone-bad" : undefined}>{LABELS[b]}</span>
           </SectionH>
-          <ItemList items={g[b]} onChange={onChange} />
+          <ItemList items={cap?.[b] && !all[b] ? g[b].slice(0, cap[b]) : g[b]} onChange={onChange} />
+          {cap?.[b] && g[b].length > cap[b]! && (
+            <button className="btn ghost small" onClick={() => setAll({ ...all, [b]: !all[b] })} aria-expanded={!!all[b]}>
+              {all[b] ? "Show fewer" : `Show all ${g[b].length}`}
+            </button>
+          )}
         </section>
       ))}
     </>

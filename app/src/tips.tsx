@@ -7,13 +7,21 @@ import { DOMAIN_NOTE, Disclaimer, haptic } from "./ui";
 /** Rules whose body is only a summary of their steps: the steps are shown instead. */
 const STEP_BODY = new Set(["date_prep", "holiday_prep", "event_prep", "trip_prep"]);
 
+/** The top suggestion in full; the others wait behind one line, so Today isn't a wall of cards. */
 export function Tips({ tips, onChange }: { tips: Tip[]; onChange: () => void }) {
+  const [more, setMore] = useState(false);
   if (!tips.length) return null;
+  const shown = more ? tips : tips.slice(0, 1);
   return (
     <div className="tips" aria-label="Suggestions">
-      {tips.map((t, i) => (
+      {shown.map((t, i) => (
         <TipCard key={t.id} tip={t} onChange={onChange} open={i === 0} />
       ))}
+      {tips.length > 1 && (
+        <button className="btn ghost small" onClick={() => setMore(!more)} aria-expanded={more}>
+          {more ? "Fewer suggestions" : `${tips.length - 1} more suggestion${tips.length > 2 ? "s" : ""}`}
+        </button>
+      )}
     </div>
   );
 }
