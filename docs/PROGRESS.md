@@ -1,5 +1,14 @@
 # Progress and decisions
 
+## 2026-12-14: lists and steps
+
+- **Asked by the user:** build everything in the feature and usability review (second part: lists and subtasks).
+- **Lists.** Groceries, packing, a store, anything: Life starts with a Lists section, `#/lists` has them all and `#/list/<id>` one. Type "eggs, milk" in the box to add two (split on lines, commas and semicolons, never on "and", so "mac and cheese" stays whole; what is already on the list isn't added twice). Tick to move an entry under Ticked; "Clear ticked" after the shop. Tap an entry to reword it.
+- **In the chat.** A new write tool `add_to_list` ("add eggs and milk to the grocery list") finds the list by name ("grocery list" finds "Groceries"; when two lists fit equally it asks), or makes one with a kind guessed from the name. It runs at once with Undo (30 minutes); undo removes the entries it added and the list too if the chat made it and nothing else was added. The lists and their open entries (up to 40) are in the chat's context, so "what's on my grocery list?" needs no tool.
+- **Steps on any item.** The item screen has Steps ("Renew passport": photo, form, pay), with the same add and tick.
+- **Storage** (migration 0012, additive): `lists` and `list_entries`. An entry belongs to a list or an item (a CHECK enforces exactly one); text and list names are encrypted like every other user text (AAD `list_entries:<id>:text`, `lists:<id>:name`); entries go with their list or item (ON DELETE CASCADE). Both tables are in the weekly backup and the JSON export. Deleting a whole list needs the fresh check, like deleting a thing.
+- **Cost:** none beyond the chat's own call. The context grows by the list names and up to 40 short entries.
+
 ## 2026-12-14: find, add and change things without the chat
 
 - **Asked by the user:** build everything in the feature and usability review (first part: the quick wins).

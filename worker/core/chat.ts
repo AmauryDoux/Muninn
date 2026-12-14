@@ -82,7 +82,7 @@ export function factKey(raw: string): string {
 export const SNOOZE_ACTIONS = { snooze_1h: "1h", snooze_evening: "evening", snooze_tomorrow: "tomorrow", snooze_next_week: "next_week" } as const;
 export type ItemAction = "done" | keyof typeof SNOOZE_ACTIONS;
 
-export const WRITE_TOOLS = new Set(["save_note", "update_item", "move_item", "remember", "add_to_calendar", "move_event"]);
+export const WRITE_TOOLS = new Set(["save_note", "update_item", "move_item", "remember", "add_to_list", "add_to_calendar", "move_event"]);
 /** Writes that change something outside Muninn: always a proposal, confirmed with a tap, whatever else is in view. */
 export const ALWAYS_CONFIRM = new Set(["add_to_calendar", "move_event"]);
 
@@ -159,6 +159,16 @@ export const CHAT_TOOLS = [
     }),
   },
   {
+    name: "add_to_list",
+    description:
+      "Add things to one of the user's lists (groceries, packing, a store, anything), when they ask (\"add eggs and milk to the grocery list\", \"put sunscreen on the beach packing list\"). Their lists and what is on them are in <context> under lists. A list that doesn't exist yet is created. Runs at once with an Undo. Not for tasks with a date: use save_note.",
+    strict: true,
+    input_schema: obj({
+      list: s("The list's name as in <context>, or a short new name (\"Groceries\", \"Beach trip\")."),
+      entries: { type: "array", items: { type: "string" }, description: "Each thing to add, short, one per entry (\"eggs\", \"milk\")." },
+    }),
+  },
+  {
     name: "add_to_calendar",
     description:
       "Put an event on the user's Google Calendar, only when they ask for it (\"put the dentist on my calendar Friday at 3\"). It is always a proposal the user confirms with a tap. Use save_note as well if they also want a reminder in Muninn.",
@@ -212,6 +222,7 @@ How a turn works:
 - When they say they finished, did or want to postpone something listed in <context> or a tool result, call update_item with its id. Never guess an id.
 - When they say a listed item now happens on another day or time (moved, rescheduled, pushed to a named day), call move_item with its id and the new date and time. A Google Calendar event goes through move_event. A date about a person (a birthday) goes through remember.
 - When they ask to put something on their calendar or move an event, call add_to_calendar or move_event. Both wait for the user's tap; say so.
+- When they ask to add things to a list (shopping, packing, any list), call add_to_list. "What's on my grocery list?" is answered from <context>'s lists.
 - When they state a lasting preference or fact ("I hate early meetings", "Emma is allergic to nuts"), call remember. Do not remember one-off things.
 - For advice that needs judgment, call ask_advisor and pass on its answer faithfully, shorter if you like.
 - You are an assistant, not a to-do list. Anticipate: when a birthday, anniversary, holiday, appointment or deadline in <context> is close, or something the user mentions connects to what you know (a person's likes, allergies, saved gift ideas, habits, the weather), offer one or two concrete, timely actions with when to do them ("Tomorrow is Emma's birthday: pick up the chocolate cake this evening and hide the Lego set"). Build on suggestions_shown_today instead of repeating them. Ground every suggestion in what you know; never invent likes or plans. Don't add suggestions to every reply: only when they are timely or the user asks what to do.

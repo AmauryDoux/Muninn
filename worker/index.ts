@@ -45,6 +45,7 @@ import {
 } from "./routes/life";
 import { getInbox, markInboxSeen } from "./inbox";
 import { search } from "./routes/search";
+import { clearDone, createList, deleteEntry, deleteList, getList, getSteps, listLists, patchEntry, patchList, postListEntries, postSteps } from "./routes/lists";
 import { runScheduled } from "./scheduled";
 import { getReview } from "./routes/review";
 import { deleteFile, getFile, listFiles, uploadFile } from "./routes/files";
@@ -119,6 +120,27 @@ async function api(req: Request, env: Env, ctx?: ExecutionContext): Promise<Resp
     }
   }
   if ((mm = path.match(new RegExp(`^/api/items/${ID}/act$`))) && m === "POST") return actOnItem(repo, req, mm[1], rs);
+  if ((mm = path.match(new RegExp(`^/api/items/${ID}/steps$`)))) {
+    if (m === "GET") return getSteps(repo, mm[1]);
+    if (m === "POST") return postSteps(repo, req, mm[1]);
+  }
+  // Lists: groceries, packing, anything. Deleting a whole list needs a fresh check, like deleting a thing.
+  if (path === "/api/lists" && m === "GET") return listLists(repo);
+  if (path === "/api/lists" && m === "POST") return createList(repo, req);
+  if ((mm = path.match(new RegExp(`^/api/lists/${ID}$`)))) {
+    if (m === "GET") return getList(repo, mm[1]);
+    if (m === "PATCH") return patchList(repo, req, mm[1]);
+    if (m === "DELETE") {
+      requireFresh(session);
+      return deleteList(repo, mm[1]);
+    }
+  }
+  if ((mm = path.match(new RegExp(`^/api/lists/${ID}/entries$`))) && m === "POST") return postListEntries(repo, req, mm[1]);
+  if ((mm = path.match(new RegExp(`^/api/lists/${ID}/clear-done$`))) && m === "POST") return clearDone(repo, mm[1]);
+  if ((mm = path.match(new RegExp(`^/api/entries/${ID}$`)))) {
+    if (m === "PATCH") return patchEntry(repo, req, mm[1]);
+    if (m === "DELETE") return deleteEntry(repo, mm[1]);
+  }
   if ((mm = path.match(new RegExp(`^/api/items/${ID}/files$`)))) {
     if (m === "GET") return listFiles(repo, mm[1]);
     if (m === "POST") return uploadFile(repo, req, mm[1]);

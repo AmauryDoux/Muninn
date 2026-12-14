@@ -436,6 +436,10 @@ function ActionCard({ a, onAction, onChanged, onNavigate }: { a: ChatAction; onA
           <a href={`#/item/${a.item.id}`} onClick={onNavigate}>
             {a.label}
           </a>
+        ) : a.list_id && !off ? (
+          <a href={`#/list/${a.list_id}`} onClick={onNavigate}>
+            {a.label}
+          </a>
         ) : (
           a.label
         )}

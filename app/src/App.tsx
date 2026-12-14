@@ -18,6 +18,7 @@ import { TzBanner, checkTz } from "./tzbanner";
 import { PushBanner } from "./pushbanner";
 import { InboxScreen } from "./inbox";
 import { SearchScreen } from "./search";
+import { ListScreen, ListsScreen } from "./lists";
 import { routeFor, unreadLabel } from "./inboxroute";
 
 interface Status {
@@ -210,9 +211,9 @@ function Main({ hasPasskey, onSignedOut, onPasskeyAdded }: { hasPasskey: boolean
     };
   }, [loadItems, loadPeople, loadBrief, loadUnread, initial]);
 
-  const route = hash.match(/^#\/(item|life|thing)\/([0-9A-Za-z_]{2,40})$/);
+  const route = hash.match(/^#\/(item|life|thing|list)\/([0-9A-Za-z_]{2,40})$/);
   const planRoute = hash.match(/^#\/plan\/(today|\d{4}-\d{2}-\d{2})$/);
-  const sub = planRoute ? { kind: "plan", id: planRoute[1] } : route ? { kind: route[1], id: route[2] } : hash === "#/things" ? { kind: "things", id: "" } : hash === "#/digest" ? { kind: "digest", id: "" } : hash === "#/review" ? { kind: "review", id: "" } : hash === "#/inbox" ? { kind: "inbox", id: "" } : hash === "#/search" ? { kind: "search", id: "" } : null;
+  const sub = planRoute ? { kind: "plan", id: planRoute[1] } : route ? { kind: route[1], id: route[2] } : hash === "#/things" ? { kind: "things", id: "" } : hash === "#/digest" ? { kind: "digest", id: "" } : hash === "#/review" ? { kind: "review", id: "" } : hash === "#/inbox" ? { kind: "inbox", id: "" } : hash === "#/search" ? { kind: "search", id: "" } : hash === "#/lists" ? { kind: "lists", id: "" } : null;
   const back = () => {
     if (history.length > 1) history.back();
     else location.hash = "";
@@ -279,6 +280,10 @@ function Main({ hasPasskey, onSignedOut, onPasskeyAdded }: { hasPasskey: boolean
               dispatchEvent(new HashChangeEvent("hashchange"));
             }}
           />
+        ) : sub?.kind === "lists" ? (
+          <ListsScreen onBack={back} />
+        ) : sub?.kind === "list" ? (
+          <ListScreen key={sub.id} id={sub.id} onBack={back} />
         ) : sub?.kind === "search" ? (
           <SearchScreen
             onBack={back}

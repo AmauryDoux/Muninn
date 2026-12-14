@@ -9,6 +9,7 @@ import { Icon } from "./icons";
 import { Back, Empty, SectionH, Sheet, haptic, peopleChanged } from "./ui";
 import { offerUndo } from "./undo";
 import { Attachments } from "./files";
+import { Steps } from "./lists";
 
 const LABELS: Record<Bucket, string> = { overdue: "Overdue", today: "Today", upcoming: "Coming up", anytime: "Anytime", snoozed: "Snoozed" };
 
@@ -234,7 +235,7 @@ export function ItemDetail({ id, people, onBack }: { id: string; people: Person[
             <Icon name={c.icon} size={20} />
           </span>
         )}
-        <span className="muted small">{c?.label ?? item.kind}</span>
+        <span className="muted small">{c?.label ?? ({ task: "Task", note: "Note", event: "Event", fact: "Fact" } as Record<string, string>)[item.kind] ?? "Item"}</span>
       </div>
       {edit === "title" ? (
         <form
@@ -374,6 +375,7 @@ export function ItemDetail({ id, people, onBack }: { id: string; people: Person[
           />
         </Sheet>
       )}
+      <Steps itemId={id} />
       <Attachments itemId={id} />
       {err && <p className="error">{err}</p>}
       <div className="stack">
