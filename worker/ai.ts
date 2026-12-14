@@ -2,7 +2,7 @@
 import Anthropic from "@anthropic-ai/sdk";
 import { zodOutputFormat } from "@anthropic-ai/sdk/helpers/zod";
 import type { Env } from "./env";
-import { CATEGORIES, DATE_FACTS } from "./core/categories";
+import { CATEGORIES, DATE_FACTS, PARSED_CATEGORIES } from "./core/categories";
 import { liteCapture, toParseOutput, WireCaptureParseSchema, WireLiteSchema, WireRecallSchema } from "./core/wire";
 import { AdviceSchema, AnswerSchema, TipWordingSchema, type AdviceOut, type AnswerOut, type ParseOutput } from "./core/schema";
 import { civilOf, civilToIso, localParts } from "./core/time";
@@ -66,7 +66,7 @@ Rules for capture:
 - update: when the note reports what the user did about one of the open items listed (bought the gift, booked the tickets, called the plumber) or finishes it, put that item's ref; set update_done when it is finished. When the note says that item now happens on another day or time ("the dentist moved to Friday at 3", "oil change pushed to the 20th"), set update_moves and put the new time in when. Use the main fields as usual too. Only for the same task, person and occasion: a shared word ("gift", "car") is not enough, and when unsure leave "". A new, separate to-do is never an update.
 - confidence: lower it when the note is ambiguous.
 - subtype: pick the category that fits, written exactly as listed below, else "none". In recall, subtype is the category asked about, else "any". Fill attrs only with that subtype's keys:
-${CATEGORIES.map((c) => `  ${c.subtype}: ${c.hint}. attrs: ${c.fields.map((f) => f.key + (f.type === "enum" ? `(${f.options!.join("|")})` : f.type === "date" ? "(YYYY-MM-DD)" : f.type === "money" ? "(e.g. 40 USD)" : "")).join(", ")}`).join("\n")}
+${PARSED_CATEGORIES.map((c) => `  ${c.subtype}: ${c.hint}. attrs: ${c.fields.map((f) => f.key + (f.type === "enum" ? `(${f.options!.join("|")})` : f.type === "date" ? "(YYYY-MM-DD)" : f.type === "money" ? "(e.g. 40 USD)" : "")).join(", ")}`).join("\n")}
   Who the item is about goes in for_person (gift recipient, who owes, who the medication is for); who asked goes in requested_by (the boss for a follow-up).
   Kind follows the subtype: follow_up, seasonal, medication are tasks; occasion and appointment are events; the rest are notes.
 - thing_name / thing_kind: the owned object the note is about (TV, car, dishwasher, spare car key), for inventory, service_record and warranty.

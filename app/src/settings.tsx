@@ -190,6 +190,34 @@ export function Settings({ onSignedOut }: { onSignedOut: () => void }) {
           hint="A plan for the day in the chat each morning, a check-in at the evening hour on what's still open, and a question after appointments. The check-in and questions are pushed, within the daily limit."
           onToggle={() => setForm({ ...form, talk_first: form.talk_first === "0" ? "1" : "0" })}
         />
+        {form.talk_first !== "0" && (
+          <div className="subtoggles">
+            <Toggle
+              on={form.talk_morning_on !== "0"}
+              label="Morning plan"
+              hint="The day's plan in the chat at your morning brief time. No extra notification."
+              onToggle={() => setForm({ ...form, talk_morning_on: form.talk_morning_on === "0" ? "1" : "0" })}
+            />
+            <Toggle
+              on={form.talk_evening_on !== "0"}
+              label="Evening check-in"
+              hint="At your evening hour, what's still open from today. Sent as a notification."
+              onToggle={() => setForm({ ...form, talk_evening_on: form.talk_evening_on === "0" ? "1" : "0" })}
+            />
+            <Toggle
+              on={form.talk_followup_on !== "0"}
+              label="How did it go?"
+              hint="A short question after an appointment or event you saved, at most twice a day."
+              onToggle={() => setForm({ ...form, talk_followup_on: form.talk_followup_on === "0" ? "1" : "0" })}
+            />
+          </div>
+        )}
+        <Toggle
+          on={form.review_push !== "0"}
+          label="Sunday weekly review"
+          hint="Sunday at 6 PM: what got done, what slipped, and what's coming this week."
+          onToggle={() => setForm({ ...form, review_push: form.review_push === "0" ? "1" : "0" })}
+        />
         <Toggle
           on={form.tips_push !== "0"}
           label="Daily suggestion"

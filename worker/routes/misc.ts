@@ -224,12 +224,18 @@ export async function getSettings(repo: Repo): Promise<Response> {
     talk_first: "1",
     temp_unit: "auto",
     clock: "auto",
+    talk_morning_on: "1",
+    talk_evening_on: "1",
+    talk_followup_on: "1",
+    review_push: "1",
   };
   for (const k of USER_SETTING_KEYS) out[k] = m.get(k) ?? defaults[k] ?? null;
   return json({ settings: out, vapid_public_key: repo.env.VAPID_PUBLIC_KEY || null, vectorize: !!repo.env.VECTORIZE });
 }
 
 const HHMM = /^([01]\d|2[0-3]):[0-5]\d$/;
+/** On/off switches for each kind of message Muninn sends on its own. */
+const ON_OFF = new Set<string>(["talk_morning_on", "talk_evening_on", "talk_followup_on", "review_push"]);
 
 export async function putSettings(repo: Repo, req: Request, session?: Session): Promise<Response> {
   const b = await readJson<Record<string, unknown>>(req);
@@ -266,7 +272,7 @@ export async function putSettings(repo: Repo, req: Request, session?: Session): 
       if (!(k === "temp_unit" ? ["auto", "F", "C"] : ["auto", "12", "24"]).includes(s)) throw new HttpError(400, `bad_${k}`);
     } else if (k === "event_lead_min") {
       if (!(EVENT_LEADS as readonly number[]).includes(Number(s)) || !/^\d+$/.test(s)) throw new HttpError(400, "bad_event_lead_min");
-    } else if (k === "tips_enabled" || k === "tips_ai" || k === "push_titles" || k === "tz_follow" || k === "tips_push" || k === "talk_first") {
+    } else if (k === "tips_enabled" || k === "tips_ai" || k === "push_titles" || k === "tz_follow" || k === "tips_push" || k === "talk_first" || ON_OFF.has(k)) {
       if (s !== "0" && s !== "1") throw new HttpError(400, `bad_${k}`);
     } else if (!HHMM.test(s)) throw new HttpError(400, `bad_${k}`);
     await setSetting(repo.db, k, val);

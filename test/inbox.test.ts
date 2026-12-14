@@ -8,7 +8,7 @@ import { Cipher } from "../worker/lib/crypto";
 import { setSetting } from "../worker/lib/settings";
 import { Repo } from "../worker/repo";
 import { pushToDevices } from "../worker/routes/misc";
-import { routeFor, unreadLabel } from "../app/src/inboxroute";
+import { routeFor, unreadLabel, whyFor } from "../app/src/inboxroute";
 import { makeD1 } from "./d1-shim";
 
 const toB64 = (b: ArrayBuffer | Uint8Array) => Buffer.from(b instanceof Uint8Array ? b : new Uint8Array(b)).toString("base64url");
@@ -109,5 +109,16 @@ describe("opening a notification in the app", () => {
   });
   it("labels the bell", () => {
     expect([0, 1, 9, 10, 99].map(unreadLabel)).toEqual(["", "1", "9", "9+", "9+"]);
+  });
+});
+
+describe("why a notification was sent", () => {
+  it("names the reason and where to change it for each kind", () => {
+    expect(whyFor("reminder").why).toBe("It was due, or about to end.");
+    expect(whyFor("talk-evening").setting).toMatch(/Muninn writes first/);
+    expect(whyFor("talk-follow-01ABC").why).toMatch(/appointment/);
+    expect(whyFor("event-01ABC").why).toMatch(/calendar/);
+    expect(whyFor("review").setting).toMatch(/Sunday weekly review/);
+    expect(whyFor("something-new")).toEqual({ why: "A message from Muninn.", setting: null });
   });
 });

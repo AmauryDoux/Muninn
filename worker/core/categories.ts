@@ -37,6 +37,11 @@ export interface Category {
   fields: readonly FieldDef[];
   /** One line for the parser prompt. */
   hint: string;
+  /**
+   * False: added from forms only, not offered to the note parser. Every subtype the parser knows grows its schema,
+   * whose size limit is unpublished; a new subtype starts form-only until `npm run check:ai` has passed with it.
+   */
+  parsed?: false;
 }
 
 export const GROUPS: { id: GroupId; label: string; icon: string }[] = [
@@ -147,10 +152,30 @@ export const CATEGORIES: readonly Category[] = [
     fields: [f("vaccine", "Vaccine", "text"), f("given_on", "Given on", "date"), f("booster_years", "Booster after (years)", "number", { min: 1, max: 50 })],
     hint: "a shot that was given ('got my tetanus shot today'); booster_years if known (tetanus 10)",
   },
+  {
+    subtype: "habit", label: "Habit", plural: "Habits", group: "health", kind: "task", icon: "flame",
+    initialStatus: "open", person: null, thing: false, domain: "none",
+    fields: [f("per_week", "Times a week", "number", { min: 1, max: 7, placeholder: "3" })],
+    hint: "something the user wants to do regularly ('walk 3 times a week')",
+    parsed: false,
+  },
+  {
+    subtype: "subscription", label: "Subscription", plural: "Subscriptions & bills", group: "money", kind: "note", icon: "repeat",
+    initialStatus: "open", person: null, thing: false, domain: "none",
+    fields: [
+      f("price", "Price", "money", { required: true }), f("every", "Every", "enum", { options: ["month", "year", "week"], optionLabels: { month: "Month", year: "Year", week: "Week" } }),
+      f("renews_on", "Next renewal", "date"), f("url", "Manage or cancel at", "url"),
+    ],
+    hint: "a subscription or recurring bill ('Netflix is $15.49 a month')",
+    parsed: false,
+  },
 ];
 
 const BY_SUBTYPE = new Map(CATEGORIES.map((c) => [c.subtype, c]));
-export const SUBTYPES = CATEGORIES.map((c) => c.subtype) as [string, ...string[]];
+/** What the note parser may choose from (form-only categories left out, see `parsed`). */
+export const PARSED_CATEGORIES = CATEGORIES.filter((c) => c.parsed !== false);
+export const SUBTYPES = PARSED_CATEGORIES.map((c) => c.subtype) as [string, ...string[]];
+export const ALL_SUBTYPES = CATEGORIES.map((c) => c.subtype) as [string, ...string[]];
 
 export function category(subtype: string | null | undefined): Category | null {
   return subtype ? (BY_SUBTYPE.get(subtype) ?? null) : null;
@@ -345,6 +370,14 @@ export function triggersFor(subtype: string, attrs: Attrs, it: ItemFacts, localT
       }
       break;
     }
+    case "subscription": {
+      // A few days before each renewal, while it is kept: time to cancel if it isn't worth it.
+      const next = attrDate(attrs, "renews_on");
+      const price = attrMoney(attrs, "price");
+      const every = attrs.every === "year" ? "FREQ=YEARLY" : attrs.every === "week" ? "FREQ=WEEKLY" : "FREQ=MONTHLY";
+      if (next) out.push({ kind: "subscription_renews", anchor: next, repeat: every, offsetDays: attrs.every === "week" ? -1 : -3, title: `Renews ${fmtDay(next)}: ${it.title}${price ? ` (${formatMoney(price)})` : ""}`, requireOpen: true });
+      break;
+    }
     case "occasion": {
       const day = it.window_start_date ? parseCivil(it.window_start_date) : null;
       const prep = attrNum(attrs, "prep_days") ?? 7;
@@ -483,6 +516,20 @@ export function statusLine(subtype: string | null, attrs: Attrs | null, status: 
         return { text: n < 0 ? `Booster overdue since ${fd(due)}` : `Booster due ${fd(due)}`, tone: n < 0 ? "bad" : n <= 60 ? "warn" : "ok" };
       }
       return given ? { text: `Given ${fd(given)}`, tone: "muted" } : null;
+    }
+    case "subscription": {
+      const price = attrMoney(attrs, "price");
+      if (!price) return null;
+      if (status !== "open") return { text: `Cancelled · was ${formatMoney(price)}`, tone: "muted" };
+      const per = attrs?.every === "year" ? "a year" : attrs?.every === "week" ? "a week" : "a month";
+      const next = attrDate(attrs, "renews_on");
+      if (!next) return { text: `${formatMoney(price)} ${per}`, tone: "ok" };
+      const n = days(next);
+      return { text: `${formatMoney(price)} ${per} · renews ${n < 0 ? "date passed" : fd(next)}`, tone: n >= 0 && n <= 7 ? "warn" : "ok" };
+    }
+    case "habit": {
+      const n = attrNum(attrs, "per_week");
+      return n ? { text: `Goal: ${n} time${n > 1 ? "s" : ""} a week`, tone: "muted" } : null;
     }
     case "inventory": {
       const loc = attrText(attrs, "location");

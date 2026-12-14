@@ -167,6 +167,7 @@ export interface ChatAction {
 }
 export interface ChatMeta {
   actions: ChatAction[];
+  drafts?: import("../../worker/core/drafts").DraftView[];
   because: Because[];
   disclaimer: string | null;
   items: Item[];

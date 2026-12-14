@@ -42,6 +42,10 @@ export const USER_SETTING_KEYS = [
   "talk_first",
   "temp_unit",
   "clock",
+  "talk_morning_on",
+  "talk_evening_on",
+  "talk_followup_on",
+  "review_push",
 ] as const;
 
 export function reminderSettings(m: Map<string, string>): ReminderSettings {

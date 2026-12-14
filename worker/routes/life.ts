@@ -2,13 +2,14 @@ import { personFromTypedName } from "./capture";
 // The Life screens: categories, important dates, balances, study, things, tips and the ideas digest.
 import { dropItemVector } from "../vectors";
 import { actOnTip, currentTips } from "../advice";
-import { CATEGORIES, attrMoney, category, coerceAttrs, dateFactKind, GROUPS } from "../core/categories";
+import { CATEGORIES, attrMoney, attrNum, category, coerceAttrs, dateFactKind, GROUPS } from "../core/categories";
 import { ageOn, nextAnniversary, parseDateFact } from "../core/civil";
 import { clusterByCosine } from "../core/cluster";
 import { balances } from "../core/money";
 import { firstWindow } from "../core/recurring";
 import { parseRule, pinMonthDay } from "../core/rrule";
 import { SEASONAL_TEMPLATES } from "../core/seasonal";
+import { habitWeek, monthlyTotals, type Every } from "../core/habits";
 import { studyStats } from "../core/streaks";
 import { daysUntil } from "../core/triggers";
 import { addDays, civilOf, civilToIso, parseCivil, resolveTimeRef } from "../core/time";
@@ -66,6 +67,34 @@ async function study(repo: Repo, tz: string) {
   return studyStats(sessions, civilOf(new Date(), tz));
 }
 
+/** Open subscriptions and bills: their monthly cost, per currency. */
+async function subscriptions(repo: Repo) {
+  const rows = await itemsOf(repo, ["subscription"], "open");
+  const subs = (await Promise.all(rows.map((r) => readAttrs(repo, r))))
+    .map((a) => ({ price: attrMoney(a, "price"), every: (a.every === "year" || a.every === "week" ? a.every : "month") as Every }))
+    .filter((s): s is { price: NonNullable<typeof s.price>; every: Every } => !!s.price);
+  return { count: subs.length, monthly: monthlyTotals(subs) };
+}
+
+/** Each open habit with this week's progress and its run of weeks that met the goal. */
+export async function habitProgress(repo: Repo, tz: string): Promise<{ id: string; title: string; thisWeek: number; goal: number; weeks: number }[]> {
+  const rows = await itemsOf(repo, ["habit"], "open");
+  if (!rows.length) return [];
+  const since = new Date(Date.now() - 2 * 366 * 86_400_000).toISOString();
+  const out = [];
+  for (const r of rows) {
+    const { results } = await repo.db
+      .prepare("SELECT at FROM events WHERE type = 'done' AND item_id = ? AND at >= ?")
+      .bind(r.id, since)
+      .all<{ at: string }>();
+    // An undone tick is renamed done_undone, so it is not counted.
+    const days = results.map((e) => civilToIso(civilOf(new Date(e.at), tz)));
+    const a = await readAttrs(repo, r);
+    out.push({ id: r.id, title: (await repo.itemViews([r]))[0].title, ...habitWeek(days, attrNum(a, "per_week") ?? 7, civilOf(new Date(), tz)) });
+  }
+  return out;
+}
+
 /** Overview: counts per category, the next important dates, money balances, study streak. */
 export async function lifeSummary(repo: Repo, tz: string): Promise<Response> {
   const { results } = await repo.db
@@ -89,6 +118,8 @@ export async function lifeSummary(repo: Repo, tz: string): Promise<Response> {
     dates: await upcomingDates(repo, tz, 60),
     balances: bal,
     study: await study(repo, tz),
+    subscriptions: await subscriptions(repo),
+    habits: await habitProgress(repo, tz),
     things: thingCount?.n ?? 0,
   });
 }
@@ -134,7 +165,8 @@ export async function createLifeItem(repo: Repo, req: Request, tz: string): Prom
     personId = (await personFromTypedName(repo, str(b.for_person_name, "for_person_name", 80)))?.id ?? null;
   }
   if (b.attrs != null && (typeof b.attrs !== "object" || Array.isArray(b.attrs))) throw new HttpError(400, "bad_attrs");
-  let recurrence = b.recurrence == null || b.recurrence === "" ? null : str(b.recurrence, "recurrence", 200);
+  // A habit comes back every day after it is ticked, unless the form chose another repeat.
+  let recurrence = b.recurrence == null || b.recurrence === "" ? (cat?.subtype === "habit" ? "FREQ=DAILY" : null) : str(b.recurrence, "recurrence", 200);
   if (recurrence && !parseRule(recurrence)) throw new HttpError(400, "bad_recurrence");
   // "Every month" from the 31st stays on the 31st (see pinMonthDay).
   const startDay = typeof b.date === "string" ? parseCivil(b.date) : null;
