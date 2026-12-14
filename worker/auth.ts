@@ -1,4 +1,5 @@
-// Single-user auth: passkeys first, username + password as fallback, opaque session cookies stored hashed.
+// Auth: the owner (passkeys first, username + password as fallback) and household members (username + password, from
+// an invite link). Opaque session cookies stored hashed; a member's session carries its member id.
 import {
   generateAuthenticationOptions,
   generateRegistrationOptions,
@@ -15,6 +16,7 @@ import { getSetting, setSetting } from "./lib/settings";
 import { ulid } from "./lib/ulid";
 import { isValidTimeZone } from "./core/time";
 import { normalizeUsername, passwordProblem } from "./core/password";
+import { MAX_MEMBERS, memberAuthAllowed, validInviteToken } from "./core/household";
 
 export const COOKIE = "__Host-muninn";
 const CHALLENGE_COOKIE = "__Host-muninn-ch";
@@ -27,6 +29,8 @@ const ATTEMPTS_GLOBAL = 20; // stops a slow brute force from many IPs
 export interface Session {
   idHash: string;
   reauthAt: Date;
+  /** null for the owner; a household member's id otherwise. */
+  memberId: string | null;
 }
 
 export function readCookie(req: Request, name: string): string | null {
@@ -56,12 +60,16 @@ export function deviceName(ua: string | null): string {
 }
 
 /** Push to existing devices when a new session starts, so a sign-in you didn't make doesn't go unnoticed. */
-async function notifySignIn(env: Env, cipher: Cipher, req: Request, how: string): Promise<void> {
+async function notifySignIn(env: Env, cipher: Cipher, req: Request, how: string, memberName?: string): Promise<void> {
   try {
     const { pushAll } = await import("./routes/misc");
     const { Repo } = await import("./repo");
     const repo = new Repo(env, cipher, "UTC");
-    await pushAll(repo, { title: "New sign-in", body: `${deviceName(req.headers.get("User-Agent"))} signed in with ${how}. Not you? Settings, Sign-in, sign it out.`, url: "/?view=settings", tag: "signin" });
+    const device = deviceName(req.headers.get("User-Agent"));
+    const body = memberName
+      ? `${memberName} signed in on ${device}. They see only shared lists. Settings, Household to remove them.`
+      : `${device} signed in with ${how}. Not you? Settings, Sign-in, sign it out.`;
+    await pushAll(repo, { title: "New sign-in", body, url: "/?view=settings", tag: "signin" });
   } catch (e) {
     console.warn("sign-in notice failed", e instanceof Error ? e.message : e);
   }
@@ -71,11 +79,11 @@ async function sessionVersion(db: D1Database): Promise<number> {
   return Number((await getSetting(db, "session_version")) ?? "1");
 }
 
-export async function createSession(env: Env, req: Request): Promise<string> {
+export async function createSession(env: Env, req: Request, memberId: string | null = null): Promise<string> {
   const token = randomToken(32);
   const now = new Date();
   await env.DB.prepare(
-    "INSERT INTO sessions (id_hash, created_at, expires_at, last_seen_at, reauth_at, version, user_agent) VALUES (?, ?, ?, ?, ?, ?, ?)",
+    "INSERT INTO sessions (id_hash, created_at, expires_at, last_seen_at, reauth_at, version, user_agent, member_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
   )
     .bind(
       await sha256b64url(token),
@@ -85,6 +93,7 @@ export async function createSession(env: Env, req: Request): Promise<string> {
       now.toISOString(),
       await sessionVersion(env.DB),
       (req.headers.get("User-Agent") ?? "").slice(0, 200),
+      memberId,
     )
     .run();
   return cookie(COOKIE, token, SESSION_DAYS * 86400);
@@ -96,7 +105,7 @@ export async function getSession(env: Env, req: Request): Promise<Session | null
   const idHash = await sha256b64url(token);
   const row = await env.DB.prepare("SELECT * FROM sessions WHERE id_hash = ?")
     .bind(idHash)
-    .first<{ expires_at: string; last_seen_at: string; reauth_at: string; version: number }>();
+    .first<{ expires_at: string; last_seen_at: string; reauth_at: string; version: number; member_id: string | null }>();
   if (!row) return null;
   const now = Date.now();
   if (new Date(row.expires_at).getTime() < now || row.version !== (await sessionVersion(env.DB))) {
@@ -106,7 +115,7 @@ export async function getSession(env: Env, req: Request): Promise<Session | null
   if (now - new Date(row.last_seen_at).getTime() > 3600_000) {
     await env.DB.prepare("UPDATE sessions SET last_seen_at = ? WHERE id_hash = ?").bind(new Date().toISOString(), idHash).run();
   }
-  return { idHash, reauthAt: new Date(row.reauth_at) };
+  return { idHash, reauthAt: new Date(row.reauth_at), memberId: row.member_id ?? null };
 }
 
 export async function requireSession(env: Env, req: Request): Promise<Session> {
@@ -207,6 +216,28 @@ async function checkCurrentPassword(env: Env, cipher: Cipher, password: string):
   return checkPassword(env, cipher, username, password);
 }
 
+/** A member's verifier is bound to the member id, so renaming the username keeps it valid and ids can't be swapped. */
+async function memberVerifier(cipher: Cipher, memberId: string, password: string): Promise<string> {
+  return cipher.mac(`member-password:v1:${memberId}:${password.normalize("NFKC")}`);
+}
+
+const NO_MEMBER = "member-password:v1:none";
+
+/** Checks a member's username + password. Always computes one MAC, so an unknown username takes as long. */
+async function checkMemberPassword(env: Env, cipher: Cipher, usernameRaw: string, password: string): Promise<{ id: string; name: string } | null> {
+  const username = normalizeUsername(usernameRaw) ?? "";
+  const row = username
+    ? await env.DB.prepare("SELECT id, name_enc, verifier FROM members WHERE username = ?").bind(username).first<{ id: string; name_enc: string; verifier: string }>()
+    : null;
+  const ok = await cipher.macVerify(`member-password:v1:${row?.id ?? "none"}:${password.normalize("NFKC")}`, row?.verifier ?? (await cipher.mac(NO_MEMBER)));
+  if (!row || !ok) return null;
+  return { id: row.id, name: await cipher.decrypt(row.name_enc, `members:${row.id}:name`) };
+}
+
+async function memberUsername(env: Env, memberId: string): Promise<string | null> {
+  return (await env.DB.prepare("SELECT username FROM members WHERE id = ?").bind(memberId).first<{ username: string }>())?.username ?? null;
+}
+
 async function constantTimeEqual(cipher: Cipher, a: string, b: string): Promise<boolean> {
   // Compare MACs of both values, so timing reveals nothing about the secret.
   return cipher.macVerify(`cmp:${a}`, await cipher.mac(`cmp:${b}`));
@@ -279,7 +310,20 @@ export async function handleAuth(env: Env, req: Request, path: string, cipher: C
     const s = await getSession(env, req);
     const pk = await db.prepare("SELECT COUNT(*) AS n FROM passkeys").first<{ n: number }>();
     const needsUsername = setupDone && !(await getSetting(db, "username"));
-    return json({ setup_done: setupDone, signed_in: !!s, has_passkey: (pk?.n ?? 0) > 0, needs_username: needsUsername, password_login: !(await passwordLoginOff(db)) });
+    let member: { name: string } | null = null;
+    if (s?.memberId) {
+      const m = await db.prepare("SELECT name_enc FROM members WHERE id = ?").bind(s.memberId).first<{ name_enc: string }>();
+      member = { name: m ? await cipher.decrypt(m.name_enc, `members:${s.memberId}:name`) : "" };
+    }
+    return json({
+      setup_done: setupDone,
+      signed_in: !!s,
+      role: s ? (s.memberId ? "member" : "owner") : null,
+      member,
+      has_passkey: (pk?.n ?? 0) > 0,
+      needs_username: needsUsername,
+      password_login: !(await passwordLoginOff(db)),
+    });
   }
 
   if (path === "/api/auth/setup" && req.method === "POST") {
@@ -329,15 +373,75 @@ export async function handleAuth(env: Env, req: Request, path: string, cipher: C
   if (!setupDone) throw new HttpError(409, "setup_required");
 
   if (path === "/api/auth/login" && req.method === "POST") {
-    if (await passwordLoginOff(db)) throw new HttpError(403, "password_login_off", "Password sign-in is off. Use your passkey.");
+    // "Password sign-in off" is the owner's switch for the owner's account. Household members only have passwords, so
+    // they can still sign in; with no members the route is closed as before.
+    const ownerOff = await passwordLoginOff(db);
+    if (ownerOff && !(await db.prepare("SELECT 1 FROM members LIMIT 1").first())) {
+      throw new HttpError(403, "password_login_off", "Password sign-in is off. Use your passkey.");
+    }
     await rateLimit(env, cipher, req);
     const body = await readJson<{ username?: unknown; password?: unknown }>(req);
-    const ok = await checkPassword(env, cipher, str(body.username, "username", 64), str(body.password, "password", 500));
-    if (!ok) throw new HttpError(401, "bad_credentials");
+    const username = str(body.username, "username", 64);
+    const password = str(body.password, "password", 500);
+    // With the owner's password sign-in off, the owner's password is never checked (a wrong-credentials answer, so the
+    // reply doesn't tell anyone which username is the owner's).
+    const ok = !ownerOff && (await checkPassword(env, cipher, username, password));
+    if (!ok) {
+      // A household member?
+      const member = await checkMemberPassword(env, cipher, username, password);
+      if (!member) throw new HttpError(401, "bad_credentials");
+      await clearAttempts(env, cipher, req);
+      const setCookie = await createSession(env, req, member.id);
+      await notifySignIn(env, cipher, req, "password", member.name);
+      return json({ ok: true }, 200, { "Set-Cookie": setCookie });
+    }
     await clearAttempts(env, cipher, req);
     const setCookie = await createSession(env, req);
     // Passwords are the method that can be guessed or phished, so this sign-in must be announced like the others.
     await notifySignIn(env, cipher, req, "password");
+    return json({ ok: true }, 200, { "Set-Cookie": setCookie });
+  }
+
+  // Invite links. The token is 256 random bits, so failures are limited per IP only (like passkeys): junk tokens must
+  // not use up the global password cap and lock the owner out.
+  if ((path === "/api/auth/join/check" || path === "/api/auth/join") && req.method === "POST") {
+    await passkeyLimit(env, cipher, req);
+    const body = await readJson<{ token?: unknown; name?: unknown; username?: unknown; password?: unknown }>(req);
+    const invite = validInviteToken(body.token)
+      ? await db
+          .prepare("SELECT id FROM invites WHERE token_hash = ? AND used_at IS NULL AND canceled_at IS NULL AND expires_at > ?")
+          .bind(await sha256b64url(body.token), new Date().toISOString())
+          .first<{ id: string }>()
+      : null;
+    if (!invite) {
+      await passkeyFailed(env, cipher, req);
+      throw new HttpError(404, "invite_invalid", "This invite link has expired or was already used. Ask for a new one.");
+    }
+    if (path === "/api/auth/join/check") return json({ ok: true });
+    const cred = validateCredentials(body.username, body.password);
+    const name = str(body.name, "name", 80).trim();
+    if (!name) throw new HttpError(400, "empty_name", "Add your name.");
+    const taken =
+      cred.username === (await getSetting(db, "username")) ||
+      !!(await db.prepare("SELECT 1 FROM members WHERE username = ?").bind(cred.username).first());
+    if (taken) throw new HttpError(409, "username_taken", "That username is taken. Pick another.");
+    const count = await db.prepare("SELECT COUNT(*) AS n FROM members").first<{ n: number }>();
+    if ((count?.n ?? 0) >= MAX_MEMBERS) throw new HttpError(409, "household_full");
+    const id = ulid();
+    const now = new Date().toISOString();
+    // The invite is claimed by a conditional UPDATE in the same transaction: two joins racing on one link can't both
+    // create a member (the loser's batch fails on the CHECK-like guard below and rolls back).
+    const results = await db.batch([
+      db.prepare("UPDATE invites SET used_at = ?, member_id = ? WHERE id = ? AND used_at IS NULL AND canceled_at IS NULL").bind(now, id, invite.id),
+      db
+        .prepare(
+          "INSERT INTO members (id, username, name_enc, verifier, created_at) SELECT ?, ?, ?, ?, ? WHERE (SELECT member_id FROM invites WHERE id = ?) = ?",
+        )
+        .bind(id, cred.username, await cipher.encrypt(name, `members:${id}:name`), await memberVerifier(cipher, id, cred.password), now, invite.id, id),
+    ]);
+    if (!results[1].meta.changes) throw new HttpError(404, "invite_invalid", "This invite link was just used. Ask for a new one.");
+    const setCookie = await createSession(env, req, id);
+    await notifySignIn(env, cipher, req, "password", name);
     return json({ ok: true }, 200, { "Set-Cookie": setCookie });
   }
 
@@ -350,6 +454,8 @@ export async function handleAuth(env: Env, req: Request, path: string, cipher: C
   if ((path === "/api/auth/passkey/login/verify" || path === "/api/auth/passkey/reauth/verify") && req.method === "POST") {
     const purpose = path.includes("reauth") ? "reauth" : "login";
     const session = purpose === "reauth" ? await requireSession(env, req) : null;
+    // Passkeys belong to the owner: a member session can't be made fresh with one.
+    if (session?.memberId) throw new HttpError(403, "owner_only");
     await passkeyLimit(env, cipher, req);
     const ch = await takeChallenge(env, cipher, req, purpose);
     const expectedChallenge = ch.challenge;
@@ -406,8 +512,9 @@ export async function handleAuth(env: Env, req: Request, path: string, cipher: C
     return json({ ok: true }, 200, headers);
   }
 
-  // Everything below needs a session.
+  // Everything below needs a session. Members reach only their own sign-in basics.
   const session = await requireSession(env, req);
+  if (session.memberId && !memberAuthAllowed(path)) throw new HttpError(403, "owner_only");
 
   if (path === "/api/auth/passkey/reauth/options" && req.method === "POST") {
     const { rpID } = rp(req);
@@ -416,10 +523,14 @@ export async function handleAuth(env: Env, req: Request, path: string, cipher: C
   }
 
   if (path === "/api/auth/reauth" && req.method === "POST") {
-    if (await passwordLoginOff(db)) throw new HttpError(403, "password_login_off", "Password sign-in is off. Use your passkey.");
+    if (!session.memberId && (await passwordLoginOff(db))) throw new HttpError(403, "password_login_off", "Password sign-in is off. Use your passkey.");
     await rateLimit(env, cipher, req);
     const body = await readJson<{ password?: unknown }>(req);
-    if (!(await checkCurrentPassword(env, cipher, str(body.password, "password", 500)))) throw new HttpError(401, "bad_credentials");
+    const password = str(body.password, "password", 500);
+    const ok = session.memberId
+      ? (await checkMemberPassword(env, cipher, (await memberUsername(env, session.memberId)) ?? "", password))?.id === session.memberId
+      : await checkCurrentPassword(env, cipher, password);
+    if (!ok) throw new HttpError(401, "bad_credentials");
     await clearAttempts(env, cipher, req);
     await markFresh(env, session);
     return json({ ok: true });
@@ -505,26 +616,36 @@ export async function handleAuth(env: Env, req: Request, path: string, cipher: C
     requireFresh(session);
     const body = await readJson<{ username?: unknown; password?: unknown }>(req);
     const cred = validateCredentials(body.username ?? (await getSetting(db, "username")) ?? "", body.password);
+    if (await db.prepare("SELECT 1 FROM members WHERE username = ?").bind(cred.username).first()) {
+      throw new HttpError(409, "username_taken", "A household member uses that username. Pick another.");
+    }
     await db.batch([
       db.prepare("INSERT OR REPLACE INTO settings (key, value) VALUES ('username', ?)").bind(cred.username),
       db.prepare("INSERT OR REPLACE INTO settings (key, value) VALUES ('password_verifier', ?)").bind(await passwordVerifier(cipher, cred.username, cred.password)),
       db.prepare("DELETE FROM settings WHERE key = 'passphrase_verifier'"),
       // A new password usually means the old one may be known: every other sign-in ends, with its notifications.
       db.prepare("DELETE FROM push_subscriptions WHERE session_hash IS NOT NULL AND session_hash != ?").bind(session.idHash),
-      db.prepare("DELETE FROM sessions WHERE id_hash != ?").bind(session.idHash),
+      // Only the owner's: household members keep their own sign-ins.
+      db.prepare("DELETE FROM sessions WHERE id_hash != ? AND member_id IS NULL").bind(session.idHash),
     ]);
     return json({ ok: true, username: cred.username });
   }
 
   if (path === "/api/auth/username" && req.method === "GET") {
-    return json({ username: await getSetting(db, "username") });
+    return json({ username: session.memberId ? await memberUsername(env, session.memberId) : await getSetting(db, "username") });
   }
 
   if (path === "/api/auth/sessions" && req.method === "GET") {
     const { results } = await db
-      .prepare("SELECT id_hash, created_at, last_seen_at, user_agent FROM sessions WHERE expires_at > ? AND version = ? ORDER BY last_seen_at DESC")
+      .prepare("SELECT id_hash, created_at, last_seen_at, user_agent, member_id FROM sessions WHERE expires_at > ? AND version = ? ORDER BY last_seen_at DESC")
       .bind(new Date().toISOString(), await sessionVersion(db))
-      .all<{ id_hash: string; created_at: string; last_seen_at: string; user_agent: string | null }>();
+      .all<{ id_hash: string; created_at: string; last_seen_at: string; user_agent: string | null; member_id: string | null }>();
+    const names = new Map<string, string>();
+    for (const r of results) {
+      if (!r.member_id || names.has(r.member_id)) continue;
+      const m = await db.prepare("SELECT name_enc FROM members WHERE id = ?").bind(r.member_id).first<{ name_enc: string }>();
+      if (m) names.set(r.member_id, await cipher.decrypt(m.name_enc, `members:${r.member_id}:name`));
+    }
     return json({
       sessions: results.map((r) => ({
         // The id is a hash of the cookie, never the cookie: showing it to the signed-in owner gives nothing away.
@@ -533,6 +654,7 @@ export async function handleAuth(env: Env, req: Request, path: string, cipher: C
         created_at: r.created_at,
         last_seen_at: r.last_seen_at,
         current: r.id_hash === session.idHash,
+        member: r.member_id ? (names.get(r.member_id) ?? "Household member") : null,
       })),
     });
   }

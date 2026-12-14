@@ -14,6 +14,8 @@ export interface ListView {
   total: number;
   /** The first few open entries, for the overview. */
   preview: string[];
+  /** Everyone in the household sees it. */
+  shared: boolean;
   updated_at: string;
 }
 
@@ -29,6 +31,7 @@ interface ListRow {
   name_enc: string;
   kind: ListKind;
   position: number;
+  shared: number;
   created_at: string;
   updated_at: string;
 }
@@ -47,15 +50,29 @@ async function entryViews(repo: Repo, rows: EntryRow[]): Promise<EntryView[]> {
   return Promise.all(rows.map(async (r) => ({ id: r.id, text: await repo.cipher.decrypt(r.text_enc, entryAad(r.id)), done: r.done === 1, position: r.position })));
 }
 
+/** A list the caller may see: any list for the owner, a shared one for a household member (else 404, not 403). */
 async function listRow(repo: Repo, id: string): Promise<ListRow> {
   const row = await repo.db.prepare("SELECT * FROM lists WHERE id = ?").bind(id).first<ListRow>();
+  if (!row || (repo.memberId && !row.shared)) throw new HttpError(404, "not_found");
+  return row;
+}
+
+/** An entry the caller may change: members only reach entries of shared lists, never an item's steps. */
+async function entryRow(repo: Repo, id: string): Promise<EntryRow> {
+  const row = await repo.db.prepare("SELECT * FROM list_entries WHERE id = ?").bind(id).first<EntryRow>();
   if (!row) throw new HttpError(404, "not_found");
+  if (repo.memberId) {
+    if (!row.list_id) throw new HttpError(404, "not_found");
+    await listRow(repo, row.list_id);
+  }
   return row;
 }
 
 /** Every list with counts and a short preview of what is still to get or do. */
 export async function allLists(repo: Repo): Promise<ListView[]> {
-  const { results: lists } = await repo.db.prepare("SELECT * FROM lists ORDER BY position, created_at").all<ListRow>();
+  const { results: lists } = await repo.db
+    .prepare(`SELECT * FROM lists ${repo.memberId ? "WHERE shared = 1" : ""} ORDER BY position, created_at`)
+    .all<ListRow>();
   if (!lists.length) return [];
   const { results: entries } = await repo.db
     .prepare("SELECT * FROM list_entries WHERE list_id IS NOT NULL ORDER BY done, position")
@@ -71,6 +88,7 @@ export async function allLists(repo: Repo): Promise<ListView[]> {
         open: open.length,
         total: mine.length,
         preview: (await entryViews(repo, open.slice(0, 4))).map((e) => e.text),
+        shared: l.shared === 1,
         updated_at: l.updated_at,
       };
     }),
@@ -82,20 +100,22 @@ export async function listLists(repo: Repo): Promise<Response> {
 }
 
 export async function createList(repo: Repo, req: Request): Promise<Response> {
-  const b = await readJson<{ name?: unknown; kind?: unknown }>(req);
+  const b = await readJson<{ name?: unknown; kind?: unknown; shared?: unknown }>(req);
   const name = str(b.name, "name", 80).trim();
   if (!name) throw new HttpError(400, "empty_name");
   const kind = typeof b.kind === "string" && KINDS.has(b.kind as ListKind) ? (b.kind as ListKind) : guessKind(name);
-  return json({ list: await makeList(repo, name, kind) });
+  // A list a member makes is the household's; the owner chooses per list.
+  const shared = !!repo.memberId || b.shared === true;
+  return json({ list: await makeList(repo, name, kind, shared) });
 }
 
-export async function makeList(repo: Repo, name: string, kind: ListKind): Promise<{ id: string; name: string; kind: ListKind }> {
+export async function makeList(repo: Repo, name: string, kind: ListKind, shared = false): Promise<{ id: string; name: string; kind: ListKind }> {
   const id = ulid();
   const iso = new Date().toISOString();
   const last = await repo.db.prepare("SELECT MAX(position) AS p FROM lists").first<{ p: number | null }>();
   await repo.db
-    .prepare("INSERT INTO lists (id, name_enc, kind, position, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)")
-    .bind(id, await repo.cipher.encrypt(name, `lists:${id}:name`), kind, (last?.p ?? 0) + 1, iso, iso)
+    .prepare("INSERT INTO lists (id, name_enc, kind, position, shared, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)")
+    .bind(id, await repo.cipher.encrypt(name, `lists:${id}:name`), kind, (last?.p ?? 0) + 1, shared ? 1 : 0, iso, iso)
     .run();
   return { id, name, kind };
 }
@@ -104,15 +124,21 @@ export async function getList(repo: Repo, id: string): Promise<Response> {
   const l = await listRow(repo, id);
   const { results } = await repo.db.prepare("SELECT * FROM list_entries WHERE list_id = ? ORDER BY done, position").bind(id).all<EntryRow>();
   return json({
-    list: { id: l.id, name: await repo.cipher.decrypt(l.name_enc, `lists:${l.id}:name`), kind: l.kind },
+    list: { id: l.id, name: await repo.cipher.decrypt(l.name_enc, `lists:${l.id}:name`), kind: l.kind, shared: l.shared === 1 },
     entries: await entryViews(repo, results),
   });
 }
 
 export async function patchList(repo: Repo, req: Request, id: string): Promise<Response> {
   await listRow(repo, id);
-  const b = await readJson<{ name?: unknown; kind?: unknown }>(req);
+  const b = await readJson<{ name?: unknown; kind?: unknown; shared?: unknown }>(req);
   const iso = new Date().toISOString();
+  if (b.shared !== undefined) {
+    // Only the owner decides what the household sees: a member un-sharing would hide it from themselves and others.
+    if (repo.memberId) throw new HttpError(403, "owner_only");
+    if (typeof b.shared !== "boolean") throw new HttpError(400, "bad_shared");
+    await repo.db.prepare("UPDATE lists SET shared = ?, updated_at = ? WHERE id = ?").bind(b.shared ? 1 : 0, iso, id).run();
+  }
   if (b.name !== undefined) {
     const name = str(b.name, "name", 80).trim();
     if (!name) throw new HttpError(400, "empty_name");
@@ -182,8 +208,7 @@ export async function postSteps(repo: Repo, req: Request, itemId: string): Promi
 
 /** Tick, untick or reword one entry (list or step). */
 export async function patchEntry(repo: Repo, req: Request, id: string): Promise<Response> {
-  const row = await repo.db.prepare("SELECT * FROM list_entries WHERE id = ?").bind(id).first<EntryRow>();
-  if (!row) throw new HttpError(404, "not_found");
+  const row = await entryRow(repo, id);
   const b = await readJson<{ done?: unknown; text?: unknown }>(req);
   const iso = new Date().toISOString();
   if (b.done !== undefined) {
@@ -201,6 +226,7 @@ export async function patchEntry(repo: Repo, req: Request, id: string): Promise<
 }
 
 export async function deleteEntry(repo: Repo, id: string): Promise<Response> {
+  await entryRow(repo, id);
   const r = await repo.db.prepare("DELETE FROM list_entries WHERE id = ?").bind(id).run();
   if (!r.meta.changes) throw new HttpError(404, "not_found");
   return json({ ok: true });

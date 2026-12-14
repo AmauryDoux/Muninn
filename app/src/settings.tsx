@@ -5,6 +5,7 @@ import { PasswordHint, errText, registerPasskey } from "./auth";
 import { ago, setTz } from "./fmt";
 import { Health } from "./health";
 import { Sessions } from "./sessions";
+import { HouseholdSettings } from "./household";
 import { Icon } from "./icons";
 import { disablePush, enablePush, healPush, signOutPush, type PushState } from "./push";
 import { BUILD } from "./update";
@@ -215,6 +216,8 @@ export function Settings({ onSignedOut }: { onSignedOut: () => void }) {
       <CalendarSettings settings={s.settings} onMsg={setMsg} />
 
       <LifeSettings settings={s.settings} onMsg={setMsg} />
+
+      <HouseholdSettings onMsg={setMsg} />
 
       <Shortcuts onMsg={setMsg} />
 

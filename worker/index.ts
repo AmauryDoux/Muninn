@@ -48,6 +48,8 @@ import { getInbox, markInboxSeen } from "./inbox";
 import { search } from "./routes/search";
 import { clearDone, createList, deleteEntry, deleteList, getList, getSteps, listLists, patchEntry, patchList, postListEntries, postSteps } from "./routes/lists";
 import { runScheduled } from "./scheduled";
+import { memberAllowed } from "./core/household";
+import { cancelInvite, createInvite, getHousehold, removeMember } from "./routes/household";
 import { getReview } from "./routes/review";
 import { deleteFile, getFile, listFiles, uploadFile } from "./routes/files";
 import { calendarFeed, createToken, deleteToken, listTokens, shortcutArrive, shortcutCapture } from "./routes/tokens";
@@ -98,9 +100,24 @@ async function api(req: Request, env: Env, ctx?: ExecutionContext): Promise<Resp
   }
 
   const session = await requireSession(env, req);
+  // Household members reach only what is shared (an allow-list in core/household.ts); everything else is the owner's.
+  if (session.memberId && !memberAllowed(path, m)) throw new HttpError(403, "owner_only");
   const rs = reminderSettings(await getSettingsMap(env.DB));
   const repo = new Repo(env, cipher, rs.tz);
+  repo.memberId = session.memberId;
   let mm: RegExpMatchArray | null;
+
+  // Household: members and invite links (owner only). Making a link hands out a way in, so it needs a fresh check.
+  if (path === "/api/household" && m === "GET") return getHousehold(repo);
+  if (path === "/api/household/invites" && m === "POST") {
+    requireFresh(session);
+    return createInvite(repo, url.origin);
+  }
+  if ((mm = path.match(new RegExp(`^/api/household/invites/${ID}$`))) && m === "DELETE") return cancelInvite(repo, mm[1]);
+  if ((mm = path.match(new RegExp(`^/api/household/members/${ID}$`))) && m === "DELETE") {
+    requireFresh(session);
+    return removeMember(repo, mm[1]);
+  }
 
   if (path === "/api/capture" && m === "POST") return handleCapture(repo, req, rs.tz);
   // The conversation. Replies can take a few model calls; the summary update runs after the response.

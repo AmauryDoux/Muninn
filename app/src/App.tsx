@@ -23,12 +23,16 @@ import { PersonScreen } from "./person";
 import { Welcome } from "./welcome";
 import { routeFor, unreadLabel } from "./inboxroute";
 import { scroller, scrollToTop } from "./shell";
+import { Join, MemberApp, joinToken } from "./household";
 
 interface Status {
   setup_done: boolean;
   signed_in: boolean;
   has_passkey: boolean;
   needs_username: boolean;
+  /** "member" for someone in the household who isn't the owner: they see only shared lists. */
+  role?: "owner" | "member" | null;
+  member?: { name: string } | null;
 }
 type Tab = "home" | "upcoming" | "life" | "know" | "settings";
 
@@ -54,6 +58,7 @@ export function App() {
   const [status, setStatus] = useState<Status | null>(null);
   const [err, setErr] = useState("");
   const [reauth, setReauth] = useState<((ok: boolean) => void) | null>(null);
+  const hash = useHash();
   const refreshStatus = useCallback(() => {
     api<Status>("/api/auth/status")
       .then(setStatus)
@@ -70,13 +75,20 @@ export function App() {
 
   if (!status) return <p className="muted center">{err || ""}</p>;
   if (!status.setup_done) return <Setup onDone={refreshStatus} />;
+  const invite = joinToken(hash);
+  if (!status.signed_in && invite) return <Join token={invite} onDone={refreshStatus} />;
   if (!status.signed_in) return <Login hasPasskey={status.has_passkey} needsUsername={status.needs_username} onDone={refreshStatus} />;
+  const member = status.role === "member";
   return (
     <>
-      <Main hasPasskey={status.has_passkey} onSignedOut={refreshStatus} onPasskeyAdded={refreshStatus} />
+      {member ? (
+        <MemberApp name={status.member?.name ?? ""} hash={hash} onSignedOut={refreshStatus} />
+      ) : (
+        <Main hasPasskey={status.has_passkey} onSignedOut={refreshStatus} onPasskeyAdded={refreshStatus} />
+      )}
       {reauth && (
         <Reauth
-          hasPasskey={status.has_passkey}
+          hasPasskey={status.has_passkey && !member}
           onClose={(ok) => {
             reauth(ok);
             setReauth(null);

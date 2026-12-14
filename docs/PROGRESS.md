@@ -1,5 +1,15 @@
 # Progress and decisions
 
+## 2026-12-14: households (merge plan, phase 1)
+
+- **Asked by the user:** merge Smart Household AI into Muninn (plan in docs/MERGE.md); first step, people at home.
+- **Members and invite links.** Settings, Household: "Invite someone" makes a single-use link valid 2 days (`#/join/<token>`, shown once; only a SHA-256 of the token is stored; the token sits in the URL fragment so it never reaches server logs). Making a link and removing a member need the fresh check. The person picks a name, username and password (same rules as the owner's) and is signed in. Up to 8 members, 5 open links.
+- **What a member reaches:** an allow-list in `worker/core/household.ts`, checked in `index.ts` right after the session and in `auth.ts` for auth routes. Today that is lists marked shared: see, add, tick, rename, clear ticked, make new ones (always shared). Not: deleting or unsharing a list, an item's steps, or anything personal (notes, people, facts, calendar, chat, search, settings, devices, export, passkeys, sessions). A private list answers 404 to a member, not 403.
+- **Owner's list switch:** "Share with the household" on each list, and on the new-list sheet. Lists made by the chat stay private.
+- **Sign-in:** members' verifiers are HMAC(id + password) keyed from DATA_KEY, like the owner's. Login checks the owner first, then members, one MAC each way. With the owner's password sign-in turned off, members can still sign in with theirs (and the owner's password is refused). The owner's password change no longer signs members out; "Sign out all devices" still does. The owner gets the usual sign-in push, naming the member. The owner's Sign-in list shows members' devices with their name.
+- **Storage** (migration 0013, additive): `members`, `invites`, `sessions.member_id`, `lists.shared`. Members are in the weekly backup (like passkeys); invites and sessions are not.
+- **Cost:** none.
+
 ## 2026-12-14: a calmer Today, a page per person, and a first-run guide
 
 - **Asked by the user:** build everything in the feature and usability review (third part).

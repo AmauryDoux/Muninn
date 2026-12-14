@@ -63,3 +63,6 @@ All under `/api`, JSON, same-origin `Origin` required on writes.
 | `GET /google/callback` | single-use OAuth state | Google's redirect back after consent |
 | `GET /calendar?from=&to=` | session | Holidays, important dates, dated items and linked calendar events per local day (max 62 days) |
 | `GET /plan?date=` | session | A plan for one day (today to 14 days ahead): fixed blocks, tasks and errand runs fitted into free time, what didn't fit |
+| `POST /auth/join/check`, `POST /auth/join` | invite token | Check an invite link; join as a household member (name, username, password) |
+| `GET /household`, `POST /household/invites`, `DELETE /household/invites/:id`, `DELETE /household/members/:id` | owner (invite, remove: fresh) | Household members and invite links |
+| Member sessions | member | Only the allow-list in `worker/core/household.ts` (shared lists); everything else answers 403 |
