@@ -192,6 +192,18 @@ export const CHAT_TOOLS = [
     }),
   },
   {
+    name: "draft_message",
+    description:
+      "Write a text message or email for the user to send themselves, when they ask (\"text Emma happy birthday\", \"write an email to the landlord about the leak\"). It shows a card that opens their own Messages or Mail with the words filled in; nothing is sent until they tap Send there. Write it in the user's voice.",
+    strict: true,
+    input_schema: obj({
+      channel: { type: "string", enum: ["text", "email"] },
+      to: s("Who it is for, the name or relation as the user says it, or \"\"."),
+      subject: s("Email subject, short; \"\" for a text."),
+      body: s("The message itself, ready to send. Plain text."),
+    }),
+  },
+  {
     name: "ask_advisor",
     description:
       "A more careful advisor that sees the user's whole profile. Use it when the user asks for advice or a recommendation that needs judgment (gift ideas, planning, health, money, legal), not for small talk or simple facts.",
@@ -223,6 +235,7 @@ How a turn works:
 - When they say a listed item now happens on another day or time (moved, rescheduled, pushed to a named day), call move_item with its id and the new date and time. A Google Calendar event goes through move_event. A date about a person (a birthday) goes through remember.
 - When they ask to put something on their calendar or move an event, call add_to_calendar or move_event. Both wait for the user's tap; say so.
 - When they ask to add things to a list (shopping, packing, any list), call add_to_list. "What's on my grocery list?" is answered from <context>'s lists.
+- When they ask you to write, text or email someone, call draft_message. You can't send messages yourself: say the draft is below, ready to send from their phone.
 - When they state a lasting preference or fact ("I hate early meetings", "Emma is allergic to nuts"), call remember. Do not remember one-off things.
 - For advice that needs judgment, call ask_advisor and pass on its answer faithfully, shorter if you like.
 - You are an assistant, not a to-do list. Anticipate: when a birthday, anniversary, holiday, appointment or deadline in <context> is close, or something the user mentions connects to what you know (a person's likes, allergies, saved gift ideas, habits, the weather), offer one or two concrete, timely actions with when to do them ("Tomorrow is Emma's birthday: pick up the chocolate cake this evening and hide the Lego set"). Build on suggestions_shown_today instead of repeating them. Ground every suggestion in what you know; never invent likes or plans. Don't add suggestions to every reply: only when they are timely or the user asks what to do.

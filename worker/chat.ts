@@ -51,6 +51,7 @@ import { CalendarWriteError, createEvent, deleteCreatedEvent, eventTarget, moveE
 import { eventTitle } from "./core/gcal";
 import { guessKind, matchList, splitEntries } from "./core/lists";
 import { addEntries, allLists, listsForContext, makeList } from "./routes/lists";
+import { addressFrom, type DraftView } from "./core/drafts";
 
 const SUMMARY_KEY = "chat_summary";
 const UNDO_WINDOW_MS = 30 * 60_000;
@@ -85,6 +86,8 @@ export interface ActionView {
 
 export interface ChatMeta {
   actions: ActionView[];
+  /** Texts and emails drafted this turn, for the user to send from their own apps. */
+  drafts?: DraftView[];
   because: Because[];
   disclaimer: string | null;
   items: ItemView[];
@@ -330,6 +333,7 @@ interface TurnState {
   advised: boolean;
   messageId: string;
   actions: ActionView[];
+  drafts: DraftView[];
   because: Because[];
   disclaimer: string | null;
   citedViews: Map<string, ItemView>;
@@ -366,11 +370,44 @@ async function runTool(st: TurnState, name: string, input: Record<string, unknow
     case "add_to_calendar":
     case "move_event":
       return writeTool(st, name, input);
+    case "draft_message":
+      return draftMessage(st, input);
     case "ask_advisor":
       return askAdvisor(st, input);
     default:
       return fail(`Unknown tool ${name}.`);
   }
+}
+
+const MAX_DRAFTS = 3;
+
+async function draftMessage(st: TurnState, input: Record<string, unknown>): Promise<ToolResult> {
+  if (st.drafts.length >= MAX_DRAFTS) return fail(`At most ${MAX_DRAFTS} drafts per message.`);
+  const channel = input.channel === "email" ? "email" : "text";
+  const body = asString(input.body, 4000);
+  if (!body) return fail("Empty message.");
+  const toText = asString(input.to, 80);
+  const person = toText ? matchPerson(st.people, { mention: toText, relation: null }) : null;
+  let address = "";
+  if (person) {
+    const { results } = await st.repo.db
+      .prepare("SELECT id, key, value_enc FROM facts WHERE active = 1 AND subject_type = 'person' AND subject_id = ? ORDER BY created_at DESC LIMIT 50")
+      .bind(person.id)
+      .all<{ id: string; key: string; value_enc: string }>();
+    const facts: { key: string; value: string }[] = [];
+    for (const f of results) {
+      try {
+        facts.push({ key: f.key, value: await st.repo.cipher.decrypt(f.value_enc, `facts:${f.id}:value`) });
+      } catch {
+        // An unreadable fact is skipped.
+      }
+    }
+    address = addressFrom(facts, channel);
+  }
+  st.drafts.push({ channel, to: person?.name ?? toText, address, subject: channel === "email" ? asString(input.subject, 200) : "", body });
+  return ok(
+    `Draft shown to the user with a button that opens ${channel === "email" ? "Mail" : "Messages"}${address ? "" : " (no saved " + (channel === "email" ? "email address" : "phone number") + ", they pick the contact there)"}. Not sent: they send it themselves.`,
+  );
 }
 
 async function searchNotes(st: TurnState, input: Record<string, unknown>): Promise<ToolResult> {
@@ -889,6 +926,7 @@ async function runTurn(
     advised: false,
     messageId: userId,
     actions: [],
+    drafts: [],
     because: [],
     disclaimer: null,
     citedViews: new Map(),
@@ -963,7 +1001,7 @@ async function runTurn(
   for (const v of await viewsFor(repo, [...cited].filter((id) => !st.citedViews.has(id)))) items.push(v);
   return {
     text: replyText,
-    meta: { actions: st.actions, because: dedupe(because), disclaimer, items: items.slice(0, 8), ai_error: aiError },
+    meta: { actions: st.actions, ...(st.drafts.length ? { drafts: st.drafts } : {}), because: dedupe(because), disclaimer, items: items.slice(0, 8), ai_error: aiError },
     untrusted: st.readUntrusted,
   };
 }
