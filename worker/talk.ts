@@ -8,6 +8,7 @@ import { eveningMessage, followUpMessage, morningMessage, talkPush } from "./cor
 import { addDays, civilOf, civilToIso, inQuietHours, localParts, parseTime } from "./core/time";
 import type { EventSource } from "./calendar";
 import { getSetting, setSetting } from "./lib/settings";
+import { degreeRange, styleFor } from "./core/units";
 import { buildPlan } from "./plan";
 import type { ItemRow, Repo } from "./repo";
 
@@ -50,9 +51,8 @@ export async function morningTalk(repo: Repo, rs: ReminderSettings, now: Date, e
   const self = (await repo.people()).find((x) => x.relation === "self");
   const tip = (await currentTips(repo, now, rs.tz, 1).catch(() => []))[0] ?? null;
   const f = await forecastFor(repo, iso).catch(() => null);
-  const fahrenheit = ((await getSetting(repo.db, "currency")) ?? "USD") === "USD";
-  const deg = (c: number) => Math.round(fahrenheit ? (c * 9) / 5 + 32 : c);
-  const weather = f ? `${deg(f.tmin)} to ${deg(f.tmax)}°${fahrenheit ? "F" : "C"}${f.rain != null && f.rain >= 40 ? `, ${f.rain}% chance of rain` : ""}` : null;
+  const { fahrenheit } = styleFor(await getSetting(repo.db, "currency"));
+  const weather = f ? `${degreeRange(f.tmin, f.tmax, fahrenheit)}${f.rain != null && f.rain >= 40 ? `, ${f.rain}% chance of rain` : ""}` : null;
   const m = morningMessage({
     plan,
     name: self?.name ?? null,

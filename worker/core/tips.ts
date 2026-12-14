@@ -70,6 +70,8 @@ export interface TipInput {
   snoozeCounts: Map<string, number>;
   patterns: Record<string, Record<string, unknown>>;
   weather: WeatherSignals | null;
+  /** Temperatures in suggestions are written in °F (else °C). */
+  fahrenheit?: boolean;
   /** Holidays and notable days in the next 4 weeks (respecting the user's holiday setting). */
   holidays?: { date: string; name: string }[];
   /** Birthdays and anniversaries found on linked calendars, matched to a known person (no event text). */
@@ -636,7 +638,7 @@ const weather: Rule = (x, { open }) => {
       if (!cue || !weatherMatches(cue, w)) return [];
       // Only when it is due within 45 days or already overdue, so "winter tires" doesn't fire in a cold June.
       if (i.date && daysUntil(parseCivil(i.date)!, x.today) > 45) return [];
-      const why = describeWeather(cue, w);
+      const why = describeWeather(cue, w, x.fahrenheit ?? false);
       return [
         {
           rule: "weather",

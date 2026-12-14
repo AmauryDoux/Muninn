@@ -7,7 +7,7 @@ import { ageOn, nextAnniversary, parseDateFact } from "../core/civil";
 import { clusterByCosine } from "../core/cluster";
 import { balances } from "../core/money";
 import { firstWindow } from "../core/recurring";
-import { parseRule } from "../core/rrule";
+import { parseRule, pinMonthDay } from "../core/rrule";
 import { SEASONAL_TEMPLATES } from "../core/seasonal";
 import { habitWeek, monthlyTotals, type Every } from "../core/habits";
 import { studyStats } from "../core/streaks";
@@ -166,8 +166,11 @@ export async function createLifeItem(repo: Repo, req: Request, tz: string): Prom
   }
   if (b.attrs != null && (typeof b.attrs !== "object" || Array.isArray(b.attrs))) throw new HttpError(400, "bad_attrs");
   // A habit comes back every day after it is ticked, unless the form chose another repeat.
-  const recurrence = b.recurrence == null || b.recurrence === "" ? (cat?.subtype === "habit" ? "FREQ=DAILY" : null) : str(b.recurrence, "recurrence", 200);
+  let recurrence = b.recurrence == null || b.recurrence === "" ? (cat?.subtype === "habit" ? "FREQ=DAILY" : null) : str(b.recurrence, "recurrence", 200);
   if (recurrence && !parseRule(recurrence)) throw new HttpError(400, "bad_recurrence");
+  // "Every month" from the 31st stays on the 31st (see pinMonthDay).
+  const startDay = typeof b.date === "string" ? parseCivil(b.date) : null;
+  if (recurrence && startDay) recurrence = pinMonthDay(recurrence, startDay);
   const now = new Date();
   let win: { start: string; end: string; due: string | null } | null = null;
   if (b.date != null && b.date !== "") {
