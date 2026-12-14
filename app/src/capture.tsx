@@ -47,7 +47,6 @@ export function CaptureBox({ onCaptured, people }: { onCaptured: () => void; peo
   const panel = useRef<HTMLDivElement | null>(null);
   const form = useRef<HTMLFormElement | null>(null);
   const area = useRef<HTMLTextAreaElement | null>(null);
-  const end = useRef<HTMLDivElement | null>(null);
   const close = useCallback(() => {
     setOpen(false);
     setNotice("");
@@ -109,7 +108,8 @@ export function CaptureBox({ onCaptured, people }: { onCaptured: () => void; peo
 
   // Newest message in view.
   useEffect(() => {
-    if (open) end.current?.scrollIntoView({ block: "end" });
+    // Scrolls the chat only; scrollIntoView could also shift the app shell behind it.
+    if (open && panel.current) panel.current.scrollTop = panel.current.scrollHeight;
   }, [open, msgs, busy]);
 
   // Dismiss: a tap anywhere outside the sheet and the composer, or Escape. The tap still reaches what it was on.
@@ -322,7 +322,6 @@ export function CaptureBox({ onCaptured, people }: { onCaptured: () => void; peo
           )}
           {notice && <p className="muted small">{notice}</p>}
           {err && <p className="error">{err}</p>}
-          <div ref={end} />
         </div>
       )}
       <form
